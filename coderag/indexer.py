@@ -243,7 +243,7 @@ def _run_embed(
     if not embed:
         return
     if embedder is None:
-        with Embedder(cfg.embed) as own:
+        with Embedder(cfg.embed, data_dir=cfg.data_dir) as own:
             _embed_phase(cfg, store, repo, own, stats, progress)
     else:
         _embed_phase(cfg, store, repo, embedder, stats, progress)

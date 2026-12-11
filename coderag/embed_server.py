@@ -11,6 +11,7 @@ import httpx
 
 from coderag.config import Config, EmbedServerConfig
 from coderag.llama_install import default_install_binary
+from coderag.ports import ensure_port
 
 LIB_PATTERNS = {"linux": ("libggml*.so", "libggml*.so.*"), "darwin": ("libggml*.dylib",)}
 
@@ -55,7 +56,7 @@ def lib_env(
     return {var: f"{here}{os.pathsep}{old}" if old else str(here)}
 
 
-def build_argv(binary: Path, model: Path, sv: EmbedServerConfig) -> list[str]:
+def build_argv(binary: Path, model: Path, sv: EmbedServerConfig, port: int | str) -> list[str]:
     return [
         str(binary),
         "-m", str(model),
@@ -67,7 +68,7 @@ def build_argv(binary: Path, model: Path, sv: EmbedServerConfig) -> list[str]:
         "--parallel", str(sv.parallel),
         "-c", str(sv.ctx_size),
         "--host", sv.host,
-        "--port", str(sv.port),
+        "--port", str(port),
         *sv.extra_args,
     ]  # fmt: skip
 
@@ -101,14 +102,23 @@ def download_model(url: str, dest: Path, client: httpx.Client | None = None) -> 
             client.close()
 
 
+def _auto_port(cfg: Config, model: Path) -> int:
+    try:
+        return ensure_port(cfg.data_dir, cfg.embed.server.host, model.name)
+    except OSError as e:
+        raise EmbedServerError(f"can't choose an embed server port: {e}") from e
+
+
 def run(cfg: Config, *, download_only: bool = False, print_cmd: bool = False) -> int:
     sv = cfg.embed.server
     try:
         binary = resolve_binary(sv.binary)
         model = resolve_model(sv.model_file, cfg.data_dir)
-        argv = build_argv(binary, model, sv)
         env_add = lib_env(binary, os.environ)
         if print_cmd:
+            # Printing must not choose a port: show the saved one, or say it's picked on start.
+            shown = cfg.embed.server_port(cfg.data_dir)
+            argv = build_argv(binary, model, sv, shown or "<chosen on start>")
             prefix = "".join(f"{k}={shlex.quote(v)} " for k, v in env_add.items())
             print(prefix + shlex.join(argv))
             return 0
@@ -117,6 +127,9 @@ def run(cfg: Config, *, download_only: bool = False, print_cmd: bool = False) ->
         if download_only:
             print(f"model ready: {model}", file=sys.stderr)
             return 0
+        port = sv.port if isinstance(sv.port, int) else _auto_port(cfg, model)
+        argv = build_argv(binary, model, sv, port)
+        print(f"coderag: embed server on {sv.host}:{port}", file=sys.stderr)
     except EmbedServerError as e:
         print(f"coderag: {e}", file=sys.stderr)
         return 2

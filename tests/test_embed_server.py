@@ -25,7 +25,7 @@ def _exe(path):
 
 
 def test_build_argv_defaults(tmp_path):
-    argv = build_argv(tmp_path / "llama-server", tmp_path / "m.gguf", EmbedServerConfig())
+    argv = build_argv(tmp_path / "llama-server", tmp_path / "m.gguf", EmbedServerConfig(), 8080)
     assert argv == [
         str(tmp_path / "llama-server"), "-m", str(tmp_path / "m.gguf"), "--embedding",
         "--pooling", "mean", "-ngl", "99", "-b", "2048", "-ub", "2048", "--parallel", "4",
@@ -34,8 +34,8 @@ def test_build_argv_defaults(tmp_path):
 
 
 def test_build_argv_extra_args(tmp_path):
-    sv = EmbedServerConfig(extra_args=["--no-mmap", "-fa"], port=1)
-    argv = build_argv(tmp_path / "b", tmp_path / "m", sv)
+    sv = EmbedServerConfig(extra_args=["--no-mmap", "-fa"])
+    argv = build_argv(tmp_path / "b", tmp_path / "m", sv, 1)
     assert argv[-2:] == ["--no-mmap", "-fa"]
     assert argv[argv.index("--port") + 1] == "1"
 

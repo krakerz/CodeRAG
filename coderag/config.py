@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import dataclasses
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from coderag.ports import read_port
+
+AUTO = "auto"
 DEFAULT_CONFIG_PATH = "~/.config/coderag/config.toml"
 
 
@@ -25,7 +29,8 @@ class EmbedServerConfig:
     model_file: str = "nomic-embed-text-v1.5.f16.gguf"
     model_url: str = MODEL_URL
     host: str = "127.0.0.1"
-    port: int = 8080
+    # "auto": a random free port, chosen by `coderag embed-server` and kept in <data_dir>.
+    port: int | str = AUTO
     pooling: str = "mean"
     gpu_layers: int = 99
     ctx_size: int = 8192
@@ -46,7 +51,7 @@ class BackendConfig:
 
 def default_backends() -> list[BackendConfig]:
     return [
-        BackendConfig("llama-server", "http://127.0.0.1:8080/v1", "nomic-embed-text-v1.5"),
+        BackendConfig("llama-server", AUTO, "nomic-embed-text-v1.5"),
         BackendConfig(
             "lmstudio",
             "http://127.0.0.1:1234/v1",
@@ -59,8 +64,7 @@ def default_backends() -> list[BackendConfig]:
 
 @dataclass(slots=True)
 class EmbedConfig:
-    # Tried in order. The first llama-server entry must match server.host/port when
-    # `coderag embed-server` provides it.
+    # Tried in order. A url of "auto" is the embed-server's own address (server.host/port).
     backends: list[BackendConfig] = field(default_factory=default_backends)
     # Legacy: plain URLs that all use `model`; takes the place of `backends` when set.
     urls: list[str] = field(default_factory=list)
@@ -77,10 +81,31 @@ class EmbedConfig:
     env_file: Path | None = None
     server: EmbedServerConfig = field(default_factory=EmbedServerConfig)
 
-    def resolved_backends(self) -> list[BackendConfig]:
-        if not self.urls:
-            return self.backends
-        return [BackendConfig(u, u, self.model, self.api_key_env, self.env_file) for u in self.urls]
+    def server_port(self, data_dir: Path | None) -> int | None:
+        """The pinned port, or the saved auto one; None until `coderag embed-server` has chosen.
+        Only reads the port file: clients never pick a port themselves."""
+        if isinstance(self.server.port, int):
+            return self.server.port
+        return read_port(data_dir) if data_dir else None
+
+    def server_url(self, data_dir: Path | None) -> str | None:
+        port = self.server_port(data_dir)
+        return f"http://{self.server.host}:{port}/v1" if port else None
+
+    def resolve(self, b: BackendConfig, data_dir: Path | None) -> BackendConfig | None:
+        """`b` with url "auto" replaced by the embed-server URL (None: not started yet)."""
+        if b.url != AUTO:
+            return b
+        url = self.server_url(data_dir)
+        return dataclasses.replace(b, url=url) if url else None
+
+    def resolved_backends(self, data_dir: Path | None) -> list[BackendConfig]:
+        """The usable backends in order; "auto" ones without a port yet are left out."""
+        if self.urls:
+            return [
+                BackendConfig(u, u, self.model, self.api_key_env, self.env_file) for u in self.urls
+            ]
+        return [r for b in self.backends if (r := self.resolve(b, data_dir))]
 
 
 @dataclass(slots=True)
@@ -160,7 +185,7 @@ def parse_config(raw: dict[str, Any]) -> Config:
     sv.model_file = _str(server_raw, "model_file", sv.model_file, p)
     sv.model_url = _str(server_raw, "model_url", sv.model_url, p)
     sv.host = _str(server_raw, "host", sv.host, p)
-    sv.port = _int(server_raw, "port", sv.port, p)
+    sv.port = _port(server_raw, sv.port, p)
     sv.pooling = _str(server_raw, "pooling", sv.pooling, p)
     sv.gpu_layers = _int(server_raw, "gpu_layers", sv.gpu_layers, p)
     sv.ctx_size = _int(server_raw, "ctx_size", sv.ctx_size, p)
@@ -218,6 +243,17 @@ def _int(t: dict[str, Any], key: str, default: int, prefix: str = "") -> int:
     return v
 
 
+def _port(t: dict[str, Any], default: int | str, prefix: str) -> int | str:
+    if t.get("port", default) == AUTO:
+        t.pop("port", None)
+        return AUTO
+    try:
+        return _int(t, "port", 0, prefix)
+    except ConfigError:
+        msg = f"config key '{prefix}port' must be \"auto\" or a positive integer"
+        raise ConfigError(msg) from None
+
+
 def _float(t: dict[str, Any], key: str, default: float, prefix: str = "") -> float:
     v = t.pop(key, default)
     if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
@@ -267,3 +303,8 @@ def backend_api_key(cfg: EmbedConfig, backend: BackendConfig) -> str | None:
 def embed_api_key(cfg: EmbedConfig) -> str | None:
     """The key named by `embed.api_key_env` (what `embed.urls` entries use)."""
     return backend_api_key(cfg, BackendConfig("", "", "", cfg.api_key_env, cfg.env_file))
+
+
+def embed_server_url(cfg: Config) -> str | None:
+    """The embed-server's /v1 URL, or None while its auto port hasn't been chosen yet."""
+    return cfg.embed.server_url(cfg.data_dir)

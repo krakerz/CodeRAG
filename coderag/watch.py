@@ -266,6 +266,6 @@ def run(cfg: Config) -> int:
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
-    with Embedder(cfg.embed) as embedder:
+    with Embedder(cfg.embed, data_dir=cfg.data_dir) as embedder:
         Watcher(cfg, embedder, stop).run()
     return 0

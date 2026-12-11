@@ -87,6 +87,8 @@ Next steps:
   cp "$here/contrib/config.example.toml" ~/.config/coderag/config.toml   # optional; edit as needed
   systemctl --user daemon-reload
   systemctl --user enable --now coderag-embed.service coderag-watch.service
-  claude mcp add coderag -- coderag mcp
+  coderag mcp-install --list   # then: coderag mcp-install <client>
+                               # (claude-code, codex, opencode, gemini-cli, agy, cursor, vscode, claude-desktop)
+The embed server picks a free port by itself and remembers it; nothing to configure.
 Update later with: coderag update
 EOF

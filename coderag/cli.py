@@ -56,6 +56,7 @@ def _status() -> int:
             f"\tmodel {model}\tindexed {m.get('last_indexed_at', '-')}"
             f"\t{_size(f.path)} bytes\tschema v{f.schema_version or '?'}"
         )
+    print(f"embed server port: {cfg.embed.server_port(cfg.data_dir) or 'not chosen yet'}")
     for line in _server_status(cfg):
         print(line)
     return 0
@@ -116,7 +117,9 @@ def _index(args: argparse.Namespace) -> int:
     embed = not args.no_embed
     failed = False
     with ExitStack() as stack:
-        embedder = stack.enter_context(Embedder(cfg.embed)) if embed else None
+        embedder = (
+            stack.enter_context(Embedder(cfg.embed, data_dir=cfg.data_dir)) if embed else None
+        )
         ignorer = Ignorer(cfg)
         for repo in repos:
             progress = _Progress(repo.name)
@@ -189,6 +192,30 @@ def _mcp() -> int:
     return run()
 
 
+def _mcp_install(args: argparse.Namespace) -> int:
+    from coderag import mcp_clients as mc
+
+    if args.list or not args.client:
+        for name, desc in mc.list_clients():
+            print(f"{name:<15} {desc}")
+        return 0 if args.list else 2
+    try:
+        r = mc.install(args.client, mc.coderag_command(), scope=args.scope, print_only=args.print)
+    except mc.McpInstallError as e:
+        print(f"coderag mcp-install: {e}", file=sys.stderr)
+        return 1
+    if r.status == "printed":
+        if args.client == "claude-code":
+            print(f"run: {r.snippet}")
+        else:
+            print(f"target: {r.target}\n{r.snippet}")
+    elif r.status == "already":
+        print(f"{args.client}: already configured ({r.target})")
+    else:
+        print(f"{args.client}: configured ({r.target}); restart the client")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="coderag", description="Local code RAG.")
     parser.add_argument("--version", action="version", version=f"coderag {__version__}")
@@ -209,6 +236,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     sp.add_argument("--limit", type=int, default=10)
     sp.add_argument("--json", action="store_true", help="print the hits as JSON")
     sub.add_parser("mcp", help="run the MCP server on stdio")
+    mi = sub.add_parser("mcp-install", help="register the MCP server in an agent client")
+    mi.add_argument("client", nargs="?", help="claude-code, codex, opencode, gemini-cli, ...")
+    mi.add_argument("--list", action="store_true", help="list the supported clients")
+    mi.add_argument("--print", action="store_true", help="show the config, write nothing")
+    mi.add_argument("--scope", choices=("user", "project"), default="user")
     sub.add_parser("watch", help="keep all indexes current (inotify)")
     sub.add_parser("status", help="show every index and whether the embed server answers")
     es = sub.add_parser("embed-server", help="run llama-server as the embedder")
@@ -224,6 +256,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return llama_install.run(args)
     if args.command == "update":
         return update_cmd.run(args)
+    if args.command == "mcp-install":
+        return _mcp_install(args)
     try:
         if args.command == "embed-server":
             return run_embed_server(

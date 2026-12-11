@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
+### Added
+- `coderag mcp-install <client>` sets up the MCP server in Claude Code, Codex, OpenCode, Gemini CLI, Antigravity (agy), Cursor, VS Code, Claude Desktop or any other client (`--list`, `--print`, `--scope`)
+- The embed server uses a random free port, saved in the data directory and reused, instead of 8080
+- A backend with `url = "auto"` follows the embed server's port; `coderag status` shows the port
+
+### Changed
+- Search demotes test files (and changelogs in hybrid mode) unless the query asks for them, ranks primary definitions above `impl` blocks, and filters qualified symbol lookups by their qualifier
+
+### Fixed
+- `coderag embed-server` and other child processes no longer inherit the bundled app's library path
+- `coderag status` reports an embedding backend that rejects the API key instead of showing it as up
+- Class and container definition results show up to 40 lines of the body instead of only the header chunk
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
