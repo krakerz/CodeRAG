@@ -14,6 +14,11 @@ model = "nomic-embed-text-v1.5"
 batch_size = 16
 concurrency = 4
 timeout_s = 60.0
+# Task prefixes nomic-embed-text needs (part of the vector cache key); "" for models without.
+document_prefix = "search_document: "
+query_prefix = "search_query: "
+# Texts the server rejects as too large are retried truncated to this many characters.
+max_chars = 6000
 # Name of the env var holding the API key (the key itself never goes in this file).
 api_key_env = "CODERAG_EMBED_API_KEY"
 # Optional dotenv file to read that variable from.

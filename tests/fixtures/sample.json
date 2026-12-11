@@ -1,0 +1,7 @@
+{
+  "name": "demo",
+  "scripts": {
+    "build": "tsc"
+  },
+  "version": "1"
+}

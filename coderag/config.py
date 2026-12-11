@@ -42,6 +42,11 @@ class EmbedConfig:
     batch_size: int = 16
     concurrency: int = 4
     timeout_s: float = 60.0
+    # Task prefixes nomic-embed-text needs; "" for models without them.
+    document_prefix: str = "search_document: "
+    query_prefix: str = "search_query: "
+    # Longest text sent after the server rejected it as too large.
+    max_chars: int = 6000
     api_key_env: str = "CODERAG_EMBED_API_KEY"
     env_file: Path | None = None
     server: EmbedServerConfig = field(default_factory=EmbedServerConfig)
@@ -100,6 +105,9 @@ def parse_config(raw: dict[str, Any]) -> Config:
     e.batch_size = _int(embed_raw, "batch_size", e.batch_size, "embed.")
     e.concurrency = _int(embed_raw, "concurrency", e.concurrency, "embed.")
     e.timeout_s = _float(embed_raw, "timeout_s", e.timeout_s, "embed.")
+    e.document_prefix = _str(embed_raw, "document_prefix", e.document_prefix, "embed.", empty=True)
+    e.query_prefix = _str(embed_raw, "query_prefix", e.query_prefix, "embed.", empty=True)
+    e.max_chars = _int(embed_raw, "max_chars", e.max_chars, "embed.")
     e.api_key_env = _str(embed_raw, "api_key_env", e.api_key_env, "embed.")
     if "env_file" in embed_raw:
         e.env_file = _path(embed_raw, "env_file", Path())
@@ -130,9 +138,11 @@ def _no_unknown(table: dict[str, Any], prefix: str) -> None:
         raise ConfigError(f"unknown config key(s): {names}")
 
 
-def _str(t: dict[str, Any], key: str, default: str, prefix: str = "") -> str:
+def _str(
+    t: dict[str, Any], key: str, default: str, prefix: str = "", *, empty: bool = False
+) -> str:
     v = t.pop(key, default)
-    if not isinstance(v, str) or not v:
+    if not isinstance(v, str) or not (v or empty):
         raise ConfigError(f"config key '{prefix}{key}' must be a non-empty string")
     return v
 
