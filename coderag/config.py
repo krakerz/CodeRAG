@@ -35,9 +35,35 @@ class EmbedServerConfig:
 
 
 @dataclass(slots=True)
+class BackendConfig:
+    name: str
+    url: str
+    # The server-side model id; embed.model stays the canonical id for cache keys and index meta.
+    model: str
+    api_key_env: str = ""
+    env_file: Path | None = None
+
+
+def default_backends() -> list[BackendConfig]:
+    return [
+        BackendConfig("llama-server", "http://127.0.0.1:8080/v1", "nomic-embed-text-v1.5"),
+        BackendConfig(
+            "lmstudio",
+            "http://127.0.0.1:1234/v1",
+            "text-embedding-nomic-embed-text-v1.5",
+            "CODERAG_LMSTUDIO_API_KEY",
+        ),
+        BackendConfig("ollama", "http://127.0.0.1:11434/v1", "nomic-embed-text"),
+    ]
+
+
+@dataclass(slots=True)
 class EmbedConfig:
-    # urls[0] must match server.host/port when `coderag embed-server` provides the embedder.
-    urls: list[str] = field(default_factory=lambda: ["http://127.0.0.1:8080/v1"])
+    # Tried in order. The first llama-server entry must match server.host/port when
+    # `coderag embed-server` provides it.
+    backends: list[BackendConfig] = field(default_factory=default_backends)
+    # Legacy: plain URLs that all use `model`; takes the place of `backends` when set.
+    urls: list[str] = field(default_factory=list)
     model: str = "nomic-embed-text-v1.5"
     batch_size: int = 16
     concurrency: int = 4
@@ -50,6 +76,11 @@ class EmbedConfig:
     api_key_env: str = "CODERAG_EMBED_API_KEY"
     env_file: Path | None = None
     server: EmbedServerConfig = field(default_factory=EmbedServerConfig)
+
+    def resolved_backends(self) -> list[BackendConfig]:
+        if not self.urls:
+            return self.backends
+        return [BackendConfig(u, u, self.model, self.api_key_env, self.env_file) for u in self.urls]
 
 
 @dataclass(slots=True)
@@ -97,10 +128,21 @@ def parse_config(raw: dict[str, Any]) -> Config:
     _no_unknown(raw, "")
 
     e = cfg.embed
-    urls = embed_raw.pop("urls", e.urls)
-    if not isinstance(urls, list) or not urls or not all(isinstance(u, str) and u for u in urls):
-        raise ConfigError("config key 'embed.urls' must be a non-empty list of strings")
-    e.urls = urls
+    if "urls" in embed_raw:
+        urls = embed_raw.pop("urls")
+        if (
+            not isinstance(urls, list)
+            or not urls
+            or not all(isinstance(u, str) and u for u in urls)
+        ):
+            raise ConfigError("config key 'embed.urls' must be a non-empty list of strings")
+        if "backends" in embed_raw:
+            raise ConfigError(
+                "config keys 'embed.urls' and 'embed.backends' are mutually exclusive"
+            )
+        e.urls = urls
+    if "backends" in embed_raw:
+        e.backends = _backends(embed_raw.pop("backends"))
     e.model = _str(embed_raw, "model", e.model, "embed.")
     e.batch_size = _int(embed_raw, "batch_size", e.batch_size, "embed.")
     e.concurrency = _int(embed_raw, "concurrency", e.concurrency, "embed.")
@@ -130,6 +172,28 @@ def parse_config(raw: dict[str, Any]) -> Config:
     sv.extra_args = extra
     _no_unknown(server_raw, p)
     return cfg
+
+
+def _backends(raw: Any) -> list[BackendConfig]:
+    if not isinstance(raw, list) or not raw or not all(isinstance(b, dict) for b in raw):
+        raise ConfigError("config key 'embed.backends' must be a non-empty array of tables")
+    out = []
+    for i, item in enumerate(raw):
+        t, p = dict(item), f"embed.backends[{i}]."
+        b = BackendConfig(
+            name=_str(t, "name", "", p),
+            url=_str(t, "url", "", p),
+            model=_str(t, "model", "", p),
+            api_key_env=_str(t, "api_key_env", "", p, empty=True),
+        )
+        if "env_file" in t:
+            b.env_file = _path(t, "env_file", Path(), p)
+        _no_unknown(t, p)
+        out.append(b)
+    names = [b.name for b in out]
+    if len(set(names)) != len(names):
+        raise ConfigError("config key 'embed.backends': names must be unique")
+    return out
 
 
 def _no_unknown(table: dict[str, Any], prefix: str) -> None:
@@ -190,8 +254,16 @@ def read_env_file(path: Path, var: str) -> str | None:
     return None
 
 
+def backend_api_key(cfg: EmbedConfig, backend: BackendConfig) -> str | None:
+    """API key from the environment first, then from the env file (the backend's, else
+    `embed.env_file`); never logged. No `api_key_env` means no key."""
+    var = backend.api_key_env
+    if not var:
+        return None
+    env_file = backend.env_file or cfg.env_file
+    return os.environ.get(var) or (read_env_file(env_file, var) if env_file else None)
+
+
 def embed_api_key(cfg: EmbedConfig) -> str | None:
-    """API key from the environment first, then from `env_file`; never logged."""
-    return os.environ.get(cfg.api_key_env) or (
-        read_env_file(cfg.env_file, cfg.api_key_env) if cfg.env_file else None
-    )
+    """The key named by `embed.api_key_env` (what `embed.urls` entries use)."""
+    return backend_api_key(cfg, BackendConfig("", "", "", cfg.api_key_env, cfg.env_file))

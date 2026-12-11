@@ -6,3 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-11
+
+### Added
+- Per-repo SQLite indexes with tree-sitter chunks, a symbol table, full-text search and vectors
+- Chunking and symbol extraction for Rust, Python, TS/JS, C#, Dart, Kotlin, Go, Shell, Lua, QML and C/C++
+- `coderag index` with incremental reindexing, `--fresh` and `--no-embed`
+- `coderag watch` keeps indexes current and picks up new repos
+- Ignore rules from `.gitignore`, `~/Projects/.coderagignore` and a built-in junk and secrets list
+- Batched embeddings client with result cache, retries and fallback backends
+- Embedder fallback from `llama-server` to LM Studio or Ollama, each with its own model id, and `coderag status` shows which one is active
+- `coderag llama-install` downloads the prebuilt `llama-server` (Vulkan, ROCm, CUDA, CPU, macOS) or builds it from source
+- `coderag embed-server` runs llama.cpp `llama-server` with nomic-embed-text-v1.5 and downloads the model on first use
+- `coderag search` with definition-first keyword, definition, semantic and hybrid modes
+- MCP server (`coderag mcp`) with `code_search`, `code_def`, `code_hybrid` and `code_status` tools
+- `coderag status` shows per-repo index counts, pending embeddings and embed server state
+- systemd user units for the embed server and the watcher
+- Standalone Linux build: a tarball with `install.sh` installs `coderag` to `~/.local/opt/coderag` without Python or uv
+- `coderag update` installs the latest published release, with `--check` and `--yes`
+- `coderag --version`

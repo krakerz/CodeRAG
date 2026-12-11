@@ -2,13 +2,20 @@ from pathlib import Path
 
 import pytest
 
-from coderag.config import Config, ConfigError, config_path, embed_api_key, load_config
+from coderag.config import (
+    Config,
+    ConfigError,
+    backend_api_key,
+    config_path,
+    embed_api_key,
+    load_config,
+)
 
 
 def test_defaults_when_missing(tmp_path):
     cfg = load_config(tmp_path / "nope.toml")
     assert cfg == Config()
-    assert cfg.embed.urls == ["http://127.0.0.1:8080/v1"]
+    assert [b.name for b in cfg.embed.resolved_backends()] == ["llama-server", "lmstudio", "ollama"]
     assert cfg.embed.batch_size == 16
     assert cfg.embed.concurrency == 4
     assert cfg.embed.server.binary == "llama-server"
@@ -117,3 +124,64 @@ def test_bad_prefix_values(tmp_path, toml, key):
     p.write_text(toml)
     with pytest.raises(ConfigError, match=key):
         load_config(p)
+
+
+def test_backends_parse(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[[embed.backends]]\nname = "a"\nurl = "http://a/v1"\nmodel = "m-a"\n'
+        '[[embed.backends]]\nname = "b"\nurl = "http://b/v1"\nmodel = "m-b"\n'
+        'api_key_env = "B_KEY"\nenv_file = "~/b.env"\n'
+    )
+    a, b = load_config(p).embed.resolved_backends()
+    assert (a.name, a.model, a.api_key_env) == ("a", "m-a", "")
+    assert (b.url, b.api_key_env, b.env_file) == (
+        "http://b/v1",
+        "B_KEY",
+        Path("~/b.env").expanduser(),
+    )
+
+
+def test_urls_become_backends_with_the_canonical_model(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[embed]\nurls = ["http://a/v1"]\nmodel = "m"\napi_key_env = "K"\n')
+    (b,) = load_config(p).embed.resolved_backends()
+    assert (b.url, b.model, b.api_key_env) == ("http://a/v1", "m", "K")
+
+
+@pytest.mark.parametrize(
+    ("toml", "key"),
+    [
+        (
+            '[embed]\nurls = ["http://a"]\n[[embed.backends]]\nname="a"\nurl="u"\nmodel="m"',
+            "mutually",
+        ),
+        ("[[embed.backends]]\nname = 'a'\nurl = 'u'", r"backends\[0\]\.model"),
+        ("[[embed.backends]]\nname='a'\nurl='u'\nmodel='m'\nbogus=1", "backends\\[0\\]\\.bogus"),
+        (
+            "[[embed.backends]]\nname='a'\nurl='u'\nmodel='m'\n[[embed.backends]]\nname='a'\nurl='v'\nmodel='m'",
+            "unique",
+        ),
+        ("[embed]\nbackends = 'x'", "embed.backends"),
+    ],
+)
+def test_bad_backends(tmp_path, toml, key):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ConfigError, match=key):
+        load_config(p)
+
+
+def test_backend_key_from_its_own_env_file(tmp_path, monkeypatch):
+    env = tmp_path / "e.env"
+    env.write_text("LM_KEY=secret\n")
+    p = tmp_path / "c.toml"
+    p.write_text(
+        f'[[embed.backends]]\nname="a"\nurl="u"\nmodel="m"\napi_key_env="LM_KEY"\nenv_file="{env}"\n'
+        '[[embed.backends]]\nname="b"\nurl="v"\nmodel="m"\n'
+    )
+    monkeypatch.delenv("LM_KEY", raising=False)
+    cfg = load_config(p).embed
+    a, b = cfg.resolved_backends()
+    assert backend_api_key(cfg, a) == "secret"
+    assert backend_api_key(cfg, b) is None

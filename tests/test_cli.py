@@ -3,7 +3,7 @@ from coderag.store import open_store
 
 
 def test_stub_commands_exit_2(capsys):
-    for cmd in ("index", "watch", "search", "bench"):
+    for cmd in ("bench",):
         assert main([cmd]) == 2
     assert "not implemented yet" in capsys.readouterr().err
 
@@ -27,3 +27,74 @@ def test_embed_server_print_cmd(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))
     assert main(["embed-server", "--print-cmd"]) == 0
     assert "--embedding" in capsys.readouterr().out
+
+
+def _cli_cfg(tmp_path, monkeypatch):
+    from conftest import git_init, write
+
+    root = tmp_path / "projects"
+    repo = git_init(root / "app")
+    write(repo, "a.py", "def hello():\n    return 1\n")
+    secret = git_init(root / "hiiboss-selly")
+    write(secret, "a.py")
+    (root / ".coderagignore").write_text("/hiiboss-selly/\n")
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(
+        f'projects_root = "{root}"\ndata_dir = "{tmp_path / "d"}"\n'
+        f'ignore_file = "{root / ".coderagignore"}"\n'
+        '[embed]\nurls = ["http://127.0.0.1:9/v1"]\n'
+    )
+    monkeypatch.setenv("CODERAG_CONFIG", str(cfg))
+    return tmp_path / "d"
+
+
+def test_index_and_status(tmp_path, monkeypatch, capsys):
+    data = _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app", "--no-embed"]) == 0
+    assert "app: 1 files" in capsys.readouterr().out
+    assert (data / "app.sqlite").exists()
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "files 1" in out and "pending 1" in out and "unreachable" in out
+
+
+def test_index_refuses_excluded_repo(tmp_path, monkeypatch, capsys):
+    data = _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "hiiboss-selly", "--no-embed"]) == 1
+    assert "excluded" in capsys.readouterr().err
+    assert main(["index", str(tmp_path / "projects" / "hiiboss-selly"), "--no-embed"]) == 1
+    assert main(["index", "--all", "--no-embed"]) == 0
+    assert sorted(p.name for p in data.glob("*.sqlite")) == ["app.sqlite"]
+
+
+def test_index_without_server_keeps_keyword_index(tmp_path, monkeypatch, capsys):
+    _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app"]) == 0
+    out = capsys.readouterr().out
+    assert "pending" in out and "embedder unavailable" in out
+
+
+def test_search_modes_and_json(tmp_path, monkeypatch, capsys):
+    import json
+
+    _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app", "--no-embed"]) == 0
+    capsys.readouterr()
+    assert main(["search", "hello"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1 hit (lexical)") and "app/a.py:1 [function hello]" in out
+    assert main(["search", "hello", "--mode", "def", "--json", "--repo", "APP"]) == 0
+    (hit,) = json.loads(capsys.readouterr().out)
+    assert hit["repo"] == "app" and hit["source"] == "def" and hit["match_line"] == 1
+    assert main(["search", "hello", "--repo", "nope"]) == 1
+    assert "no index for repo" in capsys.readouterr().err
+
+
+def test_search_hybrid_degrades_and_semantic_fails_without_server(tmp_path, monkeypatch, capsys):
+    _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app", "--no-embed"]) == 0
+    capsys.readouterr()
+    assert main(["search", "hello function", "--mode", "hybrid"]) == 0
+    assert "degraded: embedder unavailable" in capsys.readouterr().out
+    assert main(["search", "hello", "--mode", "semantic"]) == 1
+    assert "all embedding backends failed" in capsys.readouterr().err

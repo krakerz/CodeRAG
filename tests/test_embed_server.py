@@ -139,3 +139,17 @@ def test_run_download_only(tmp_path, monkeypatch):
     assert run(cfg, download_only=True) == 0
     sv = cfg.embed.server
     assert calls == [(sv.model_url, tmp_path / "d" / "models" / sv.model_file)]
+
+
+def test_missing_binary_points_at_llama_install(tmp_path, monkeypatch):
+    monkeypatch.setattr("coderag.embed_server.default_install_binary", lambda: tmp_path / "nope")
+    with pytest.raises(EmbedServerError) as e:
+        resolve_binary("definitely-not-llama-server")
+    assert "coderag llama-install" in str(e.value) and "LM Studio" in str(e.value)
+
+
+def test_default_install_location_is_found(tmp_path, monkeypatch):
+    exe = tmp_path / "llama-server"
+    exe.write_text("")
+    monkeypatch.setattr("coderag.embed_server.default_install_binary", lambda: exe)
+    assert resolve_binary("definitely-not-llama-server") == exe

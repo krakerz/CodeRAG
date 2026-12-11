@@ -1,0 +1,20 @@
+# File watcher for CodeRAG: keeps every repo's index current (incremental on start, then inotify).
+# Install: copy to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now coderag-watch.service
+# Expects `coderag` at ~/.local/bin/coderag (install.sh or `uv tool install .`).
+[Unit]
+Description=CodeRAG index watcher
+Wants=coderag-embed.service
+After=coderag-embed.service
+
+[Service]
+ExecStart=%h/.local/bin/coderag watch
+Restart=on-failure
+RestartSec=5
+Nice=10
+IOSchedulingClass=idle
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+
+[Install]
+WantedBy=default.target

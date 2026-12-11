@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from coderag.config import Config, EmbedServerConfig
+from coderag.llama_install import default_install_binary
 
 LIB_PATTERNS = {"linux": ("libggml*.so", "libggml*.so.*"), "darwin": ("libggml*.dylib",)}
 
@@ -26,10 +27,12 @@ def resolve_binary(binary: str) -> Path:
             return path
     elif found := shutil.which(binary):
         return Path(found)
+    elif (installed := default_install_binary()).is_file():
+        return installed  # where `coderag llama-install` puts it by default
     raise EmbedServerError(
-        f"llama-server not found ({binary!r}). Set embed.server.binary in the config, or "
-        "install llama.cpp (a distro package, or build it from source with the backend "
-        "for your GPU)."
+        f"llama-server not found ({binary!r}). Run `coderag llama-install` to get it, or set "
+        "embed.server.binary in the config. Until then the fallback backends (LM Studio, "
+        "Ollama) are used if they are running."
     )
 
 

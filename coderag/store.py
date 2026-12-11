@@ -235,6 +235,37 @@ class Store:
             [(s.name, s.kind, file_id, s.start_line, s.end_line, s.chunk_id) for s in symbols],
         )
 
+    def touch_file(self, path: str, mtime: float, size: int) -> None:
+        self.db.execute("UPDATE files SET mtime = ?, size = ? WHERE path = ?", (mtime, size, path))
+
+    def file_states(self) -> dict[str, tuple[float, int, str]]:
+        rows = self.db.execute("SELECT path, mtime, size, sha256 FROM files")
+        return {r[0]: (r[1], r[2], r[3]) for r in rows}
+
+    def count(self, table: str) -> int:
+        assert table in ("files", "chunks", "symbols")
+        return self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def count_vectors(self) -> int:
+        if not self._has_vec_table():
+            return 0
+        return self.db.execute("SELECT count(*) FROM chunk_vec").fetchone()[0]
+
+    def count_missing_vectors(self) -> int:
+        # Vectors are only ever stored for existing chunks and dropped with them, so the
+        # difference is exact; the NOT EXISTS lookup over vec0 is ~100x slower.
+        return self.count("chunks") - self.count_vectors()
+
+    def chunks_missing_vectors(self, limit: int) -> list[sqlite3.Row]:
+        """Chunks without a vector row (id, path, start_line, end_line, symbol, text)."""
+        sql = (
+            "SELECT c.id, f.path, c.start_line, c.end_line, c.symbol, c.text"
+            " FROM chunks c JOIN files f ON f.id = c.file_id"
+        )
+        if self._has_vec_table():
+            sql += " WHERE NOT EXISTS (SELECT 1 FROM chunk_vec v WHERE v.rowid = c.id)"
+        return self.db.execute(sql + " ORDER BY c.id LIMIT ?", (limit,)).fetchall()
+
     def put_cached_vectors(self, model: str, items: dict[str, Sequence[float]]) -> None:
         """Cache vectors keyed by sha256(model + text); `items` maps text to vector."""
         self.db.executemany(
@@ -253,6 +284,29 @@ class Store:
                 out[t] = _unpack(row[0])
         return out
 
+    def ensure_vectors(self, model: str, dim: int) -> None:
+        """Fix model and dimension on first use; later calls must match."""
+        stored_dim = self.get_meta("embed_dim")
+        stored_model = self.get_meta("embed_model")
+        if stored_dim is None:
+            self.db.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0("
+                f"embedding float[{int(dim)}])"
+            )
+            self.set_meta("embed_dim", str(dim))
+            self.set_meta("embed_model", model)
+            return
+        if int(stored_dim) != dim:
+            raise StoreError(
+                f"vector dimension {dim} does not match this index ({stored_dim}, model"
+                f" {stored_model!r}); reindex with --fresh to change the model"
+            )
+        if stored_model != model:
+            raise StoreError(
+                f"index was built with model {stored_model!r}, got {model!r};"
+                " reindex with --fresh to change the model"
+            )
+
     def insert_vectors(self, model: str, items: Sequence[tuple[int, Sequence[float]]]) -> None:
         """Store chunk vectors. The first call fixes the model and dimension of this index."""
         if not items:
@@ -262,26 +316,7 @@ class Store:
             bad = next((cid for cid, v in items if len(v) != dim), None)
             if bad is not None:
                 raise StoreError(f"vectors in one batch differ in dimension (chunk {bad})")
-            stored_dim = self.get_meta("embed_dim")
-            stored_model = self.get_meta("embed_model")
-            if stored_dim is None:
-                self.db.execute(
-                    f"CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vec USING vec0("
-                    f"embedding float[{int(dim)}])"
-                )
-                self.set_meta("embed_dim", str(dim))
-                self.set_meta("embed_model", model)
-            else:
-                if int(stored_dim) != dim:
-                    raise StoreError(
-                        f"vector dimension {dim} does not match this index ({stored_dim}, model"
-                        f" {stored_model!r}); reindex with --fresh to change the model"
-                    )
-                if stored_model != model:
-                    raise StoreError(
-                        f"index was built with model {stored_model!r}, got {model!r};"
-                        " reindex with --fresh to change the model"
-                    )
+            self.ensure_vectors(model, dim)
             self.db.executemany(
                 "INSERT INTO chunk_vec(rowid, embedding) VALUES (?, ?)",
                 [(cid, _pack(v)) for cid, v in items],
@@ -375,3 +410,15 @@ def list_index_files(data_dir: Path) -> list[IndexInfo]:
             pass
         out.append(IndexInfo(path=p, size=p.stat().st_size, schema_version=version))
     return out
+
+
+def read_index_meta(path: Path) -> dict[str, str]:
+    """The meta table of an index, read-only (no migration, no extension); {} if unreadable."""
+    try:
+        db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        try:
+            return {k: v for k, v in db.execute("SELECT key, value FROM meta")}
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
