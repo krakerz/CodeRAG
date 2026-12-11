@@ -6,14 +6,17 @@ Local code search for the repos under `~/Projects`: keyword and meaning-based se
 
 CodeRAG indexes each repo into its own SQLite file (tree-sitter chunks, FTS5, sqlite-vec vectors). Embeddings come from an OpenAI-compatible `/v1/embeddings` server; by default that is llama.cpp's `llama-server` running `nomic-embed-text-v1.5`, started by `coderag embed-server` on any GPU backend (Vulkan, ROCm, CUDA, Metal) or the CPU.
 
-Status: early development. Done so far: project skeleton and config, the per-repo SQLite store, the embedding server launcher, and the embedder benchmark. Indexing, search and MCP serving are not implemented yet.
+Status: early development. Done so far: project skeleton and config, the per-repo SQLite store, tree-sitter chunking, the embedding client and server launcher, indexing and the file watcher. Search and MCP serving are not implemented yet.
 
 ## Features
 
 - `coderag embed-server` runs `llama-server` as the embedder: finds the binary, downloads the model on first use and starts it with tuned defaults.
 - Works with any llama.cpp build, including self-built ones that keep their `libggml*` libraries next to the binary.
 - A systemd user unit to keep the embedder running.
-- `coderag status` lists the index files in the data dir.
+- `coderag index` builds or updates a repo's index: tree-sitter chunks, symbols and FTS5 first, then embeddings (unchanged files and chunks are never redone).
+- `coderag watch` keeps all indexes current with inotify and catches up on start; embeddings that could not be computed (embedder down or busy) are retried every 5 minutes while keyword data stays usable.
+- Ignore rules: `.gitignore` files, `.git/info/exclude`, a projects-root ignore file (`~/Projects/.coderagignore`, gitignore syntax, can exclude whole repos) and a built-in list (build output, dependency trees, binaries, files over 1 MB, secrets, lock files).
+- `coderag status` shows every index (files, chunks, symbols, vectors, pending, model, last run) and whether the embed server answers.
 - Other OpenAI-compatible embedders (e.g. LM Studio) work by changing `embed.urls`.
 
 ## Dependencies
@@ -55,7 +58,20 @@ To run it as a service, copy `contrib/coderag-embed.service` to `~/.config/syste
 
 To use LM Studio instead, set `embed.urls`, `embed.model` and `embed.api_key_env` as shown in the commented block of the example config.
 
-Roadmap: indexing, hybrid search, a file watcher and an MCP server.
+Index repos (names under the projects root, or paths; `--all` for every git repo there):
+
+```sh
+coderag index MyRepo              # incremental: only changed files are re-chunked
+coderag index MyRepo --fresh      # drop the index and rebuild (needed after changing the model)
+coderag index --all --no-embed    # keyword index only, no embedder needed
+coderag status
+```
+
+If the embed server is unreachable, `index` finishes the keyword index, records the chunks as pending and fills them in on a later run.
+
+Keep everything current: `coderag watch` (needs the embedder for new vectors, not for keyword data). As a service, copy `contrib/coderag-watch.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-watch.service`; it starts after `coderag-embed.service`.
+
+Roadmap: hybrid search and an MCP server.
 
 ---
 

@@ -10,6 +10,7 @@ dependencies = [
     "watchfiles",
     "httpx",
     "mcp",
+    "pathspec>=1.1.1",
 ]
 
 [project.scripts]
