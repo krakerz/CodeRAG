@@ -1,0 +1,187 @@
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_CONFIG_PATH = "~/.config/coderag/config.toml"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+MODEL_URL = (
+    "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/"
+    "nomic-embed-text-v1.5.f16.gguf"
+)
+
+
+@dataclass(slots=True)
+class EmbedServerConfig:
+    binary: str = "llama-server"
+    model_file: str = "nomic-embed-text-v1.5.f16.gguf"
+    model_url: str = MODEL_URL
+    host: str = "127.0.0.1"
+    port: int = 8080
+    pooling: str = "mean"
+    gpu_layers: int = 99
+    ctx_size: int = 8192
+    batch: int = 2048
+    parallel: int = 4
+    extra_args: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class EmbedConfig:
+    # urls[0] must match server.host/port when `coderag embed-server` provides the embedder.
+    urls: list[str] = field(default_factory=lambda: ["http://127.0.0.1:8080/v1"])
+    model: str = "nomic-embed-text-v1.5"
+    batch_size: int = 16
+    concurrency: int = 4
+    timeout_s: float = 60.0
+    api_key_env: str = "CODERAG_EMBED_API_KEY"
+    env_file: Path | None = None
+    server: EmbedServerConfig = field(default_factory=EmbedServerConfig)
+
+
+@dataclass(slots=True)
+class Config:
+    projects_root: Path = field(default_factory=lambda: Path("~/Projects").expanduser())
+    data_dir: Path = field(default_factory=lambda: Path("~/.local/share/coderag").expanduser())
+    ignore_file: Path = field(
+        default_factory=lambda: Path("~/Projects/.coderagignore").expanduser()
+    )
+    max_file_bytes: int = 1024 * 1024
+    embed: EmbedConfig = field(default_factory=EmbedConfig)
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("CODERAG_CONFIG") or DEFAULT_CONFIG_PATH).expanduser()
+
+
+def load_config(path: Path | None = None) -> Config:
+    path = path or config_path()
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return Config()
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: invalid TOML: {e}") from e
+    return parse_config(raw)
+
+
+def parse_config(raw: dict[str, Any]) -> Config:
+    cfg = Config()
+    raw = dict(raw)
+    embed_raw = raw.pop("embed", {})
+    if not isinstance(embed_raw, dict):
+        raise ConfigError("config key 'embed' must be a table")
+    embed_raw = dict(embed_raw)
+    server_raw = embed_raw.pop("server", {})
+    if not isinstance(server_raw, dict):
+        raise ConfigError("config key 'embed.server' must be a table")
+    server_raw = dict(server_raw)
+
+    cfg.projects_root = _path(raw, "projects_root", cfg.projects_root)
+    cfg.data_dir = _path(raw, "data_dir", cfg.data_dir)
+    cfg.ignore_file = _path(raw, "ignore_file", cfg.ignore_file)
+    cfg.max_file_bytes = _int(raw, "max_file_bytes", cfg.max_file_bytes)
+    _no_unknown(raw, "")
+
+    e = cfg.embed
+    urls = embed_raw.pop("urls", e.urls)
+    if not isinstance(urls, list) or not urls or not all(isinstance(u, str) and u for u in urls):
+        raise ConfigError("config key 'embed.urls' must be a non-empty list of strings")
+    e.urls = urls
+    e.model = _str(embed_raw, "model", e.model, "embed.")
+    e.batch_size = _int(embed_raw, "batch_size", e.batch_size, "embed.")
+    e.concurrency = _int(embed_raw, "concurrency", e.concurrency, "embed.")
+    e.timeout_s = _float(embed_raw, "timeout_s", e.timeout_s, "embed.")
+    e.api_key_env = _str(embed_raw, "api_key_env", e.api_key_env, "embed.")
+    if "env_file" in embed_raw:
+        e.env_file = _path(embed_raw, "env_file", Path())
+    _no_unknown(embed_raw, "embed.")
+
+    sv, p = e.server, "embed.server."
+    sv.binary = _str(server_raw, "binary", sv.binary, p)
+    sv.model_file = _str(server_raw, "model_file", sv.model_file, p)
+    sv.model_url = _str(server_raw, "model_url", sv.model_url, p)
+    sv.host = _str(server_raw, "host", sv.host, p)
+    sv.port = _int(server_raw, "port", sv.port, p)
+    sv.pooling = _str(server_raw, "pooling", sv.pooling, p)
+    sv.gpu_layers = _int(server_raw, "gpu_layers", sv.gpu_layers, p)
+    sv.ctx_size = _int(server_raw, "ctx_size", sv.ctx_size, p)
+    sv.batch = _int(server_raw, "batch", sv.batch, p)
+    sv.parallel = _int(server_raw, "parallel", sv.parallel, p)
+    extra = server_raw.pop("extra_args", sv.extra_args)
+    if not isinstance(extra, list) or not all(isinstance(a, str) for a in extra):
+        raise ConfigError("config key 'embed.server.extra_args' must be a list of strings")
+    sv.extra_args = extra
+    _no_unknown(server_raw, p)
+    return cfg
+
+
+def _no_unknown(table: dict[str, Any], prefix: str) -> None:
+    if table:
+        names = ", ".join(f"'{prefix}{k}'" for k in sorted(table))
+        raise ConfigError(f"unknown config key(s): {names}")
+
+
+def _str(t: dict[str, Any], key: str, default: str, prefix: str = "") -> str:
+    v = t.pop(key, default)
+    if not isinstance(v, str) or not v:
+        raise ConfigError(f"config key '{prefix}{key}' must be a non-empty string")
+    return v
+
+
+def _int(t: dict[str, Any], key: str, default: int, prefix: str = "") -> int:
+    v = t.pop(key, default)
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        raise ConfigError(f"config key '{prefix}{key}' must be a positive integer")
+    return v
+
+
+def _float(t: dict[str, Any], key: str, default: float, prefix: str = "") -> float:
+    v = t.pop(key, default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        raise ConfigError(f"config key '{prefix}{key}' must be a positive number")
+    return float(v)
+
+
+def _path(t: dict[str, Any], key: str, default: Path, prefix: str = "") -> Path:
+    v = t.pop(key, None)
+    if v is None:
+        return default
+    if not isinstance(v, str) or not v:
+        raise ConfigError(f"config key '{prefix}{key}' must be a non-empty path string")
+    return Path(v).expanduser()
+
+
+def read_env_file(path: Path, var: str) -> str | None:
+    """Value of `var` in a dotenv file (KEY=value, optional `export`, optional quotes)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = line.removeprefix("export ").lstrip()
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == var:
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            return value
+    return None
+
+
+def embed_api_key(cfg: EmbedConfig) -> str | None:
+    """API key from the environment first, then from `env_file`; never logged."""
+    return os.environ.get(cfg.api_key_env) or (
+        read_env_file(cfg.env_file, cfg.api_key_env) if cfg.env_file else None
+    )

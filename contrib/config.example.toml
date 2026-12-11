@@ -1,0 +1,43 @@
+# Copy to ~/.config/coderag/config.toml (or point $CODERAG_CONFIG at it).
+# Every key is optional; the values below are the defaults.
+
+projects_root = "~/Projects"
+data_dir = "~/.local/share/coderag"
+ignore_file = "~/Projects/.coderagignore"
+max_file_bytes = 1048576
+
+[embed]
+# Primary first; later URLs are fallbacks. The default is the llama-server that
+# `coderag embed-server` starts (host/port from [embed.server] below).
+urls = ["http://127.0.0.1:8080/v1"]
+model = "nomic-embed-text-v1.5"
+batch_size = 16
+concurrency = 4
+timeout_s = 60.0
+# Name of the env var holding the API key (the key itself never goes in this file).
+api_key_env = "CODERAG_EMBED_API_KEY"
+# Optional dotenv file to read that variable from.
+# env_file = "~/.config/coderag/embed.env"
+
+# Alternative: LM Studio instead of llama-server.
+# urls = ["http://127.0.0.1:1234/v1"]
+# model = "text-embedding-nomic-embed-text-v1.5"
+# api_key_env = "LMSTUDIO_API_KEY"
+
+# Used by `coderag embed-server` only.
+[embed.server]
+# A bare name is looked up on PATH; a path may start with ~.
+binary = "llama-server"
+# A bare name lives in <data_dir>/models/ and is downloaded from model_url if missing;
+# an absolute or ~ path is used as is.
+model_file = "nomic-embed-text-v1.5.f16.gguf"
+model_url = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/main/nomic-embed-text-v1.5.f16.gguf"
+host = "127.0.0.1"
+port = 8080
+pooling = "mean"
+gpu_layers = 99
+ctx_size = 8192
+# Used for both -b and -ub.
+batch = 2048
+parallel = 4
+extra_args = []
