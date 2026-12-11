@@ -165,9 +165,7 @@ def resolve_repo_slug(name_or_pattern: str | None, coderag_slugs: set[str]) -> s
 def discover_overlapping_repos(coderag_data_dir: Path, xerj_data_dir: Path) -> set[str]:
     """Return repo slugs present in both CodeRAG (*.sqlite) and xerj (ax-*), minus exclusions."""
     coderag_slugs = (
-        {p.stem for p in coderag_data_dir.glob("*.sqlite")}
-        if coderag_data_dir.is_dir()
-        else set()
+        {p.stem for p in coderag_data_dir.glob("*.sqlite")} if coderag_data_dir.is_dir() else set()
     )
     coderag_slugs.discard(EXCLUDED_REPO)
     if not coderag_slugs or not xerj_data_dir.is_dir():

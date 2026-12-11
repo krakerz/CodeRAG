@@ -511,7 +511,7 @@ def test_large_class_definition_stitches_subsequent_chunks(cfg):
     # Generate a class large enough that chunker.py splits header + method chunks (>1500 chars)
     methods = "\n\n".join(
         f"    def method_{i}(self, x):\n"
-        f"        \"\"\"Method {i} does work on x with a long docstring padding.\"\"\"\n"
+        f'        """Method {i} does work on x with a long docstring padding."""\n'
         f"        val_{i} = x + {i} * 12345\n"
         f"        return val_{i}"
         for i in range(18)
