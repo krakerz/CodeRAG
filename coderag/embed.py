@@ -13,6 +13,8 @@ import httpx
 from coderag.config import BackendConfig, EmbedConfig, backend_api_key
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from coderag.store import Store
 
 log = logging.getLogger(__name__)
@@ -85,6 +87,7 @@ class Embedder:
         self,
         cfg: EmbedConfig,
         *,
+        data_dir: Path | None = None,
         transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -92,11 +95,10 @@ class Embedder:
         self.cfg = cfg
         self._clock = clock
         self._sleep = sleep
-        self._backends = cfg.resolved_backends()
+        self._data_dir = data_dir
+        self._backends: list[BackendConfig] = []
         self._headers: dict[str, dict[str, str]] = {}
-        for b in self._backends:
-            key = backend_api_key(cfg, b)
-            self._headers[b.name] = {"Authorization": f"Bearer {key}"} if key else {}
+        self._refresh_backends()
         self._client = httpx.Client(transport=transport, timeout=cfg.timeout_s)
         self._lock = threading.Lock()
         self._verify_lock = threading.Lock()
@@ -108,6 +110,18 @@ class Embedder:
         self._down_until: dict[str, float] = {}
         self._warned: set[str] = set()
         self._dim: int | None = None
+
+    def _refresh_backends(self) -> None:
+        """(Re)read the backend list: an "auto" URL appears once `coderag embed-server` has
+        chosen its port, and changes if it picks a new one."""
+        backends = self.cfg.resolved_backends(self._data_dir)
+        if backends == self._backends:
+            return
+        self._headers = {}
+        for b in backends:
+            key = backend_api_key(self.cfg, b)
+            self._headers[b.name] = {"Authorization": f"Bearer {key}"} if key else {}
+        self._backends = backends
 
     def close(self) -> None:
         self._client.close()
@@ -163,7 +177,7 @@ class Embedder:
     def _verify(self, b: BackendConfig) -> bool:
         """A fallback backend must reproduce the index's probe vector (cosine >= PROBE_MIN_COSINE)
         before its vectors are mixed in; otherwise it serves a different model and is refused."""
-        if self._reference is None or b is self._backends[0]:
+        if self._reference is None or b.name == self._backends[0].name:
             return True
         with self._verify_lock:
             if b.name in self._verified:
@@ -229,6 +243,7 @@ class Embedder:
     def _backends_in_order(self) -> list[BackendConfig]:
         now = self._clock()
         with self._lock:
+            self._refresh_backends()
             usable = [b for b in self._backends if b.name not in self._refused]
             ready = [b for b in usable if self._down_until.get(b.name, 0.0) <= now]
         # Everything cooling down: still try them all rather than fail without a request.
@@ -263,6 +278,10 @@ class Embedder:
                 continue
             self._note_active(b)
             return vecs
+        if not errors:
+            raise EmbedUnavailable(
+                "no embedding backend configured yet: run `coderag embed-server` first"
+            )
         raise EmbedUnavailable("all embedding backends failed: " + "; ".join(errors))
 
     def _post_retrying(self, b: BackendConfig, batch: list[str]) -> list[list[float]]:

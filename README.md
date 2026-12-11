@@ -101,7 +101,9 @@ To run it as a service, copy `contrib/coderag-embed.service` to `~/.config/syste
 
 ### Embedder backends and fallback
 
-`[[embed.backends]]` lists the servers in order; the first one that answers is used and the others are fallbacks. Defaults: `llama-server` (`127.0.0.1:8080`), LM Studio (`127.0.0.1:1234`, key from `$CODERAG_LMSTUDIO_API_KEY`) and Ollama (`127.0.0.1:11434`), each with the id its server uses for nomic-embed-text v1.5. A backend that is down or doesn't serve its model is skipped for a minute; the switch is logged. `embed.model` names the vectors in the index, so v1.5 from any backend counts as one model. The first time a fallback is used, its vector for a fixed probe text must match the one stored in the index (cosine 0.85 or more: a quantised copy of the same model passes, another model doesn't), otherwise it is refused for that index. `coderag status` lists every backend and the active one. The older `embed.urls` still works (all URLs share `embed.model`), but not together with `[[embed.backends]]`.
+`[[embed.backends]]` lists the servers in order; the first one that answers is used and the others are fallbacks. Defaults: `llama-server` (`url = "auto"`, see below), LM Studio (`127.0.0.1:1234`, key from `$CODERAG_LMSTUDIO_API_KEY`) and Ollama (`127.0.0.1:11434`), each with the id its server uses for nomic-embed-text v1.5. A backend that is down or doesn't serve its model is skipped for a minute; the switch is logged. `embed.model` names the vectors in the index, so v1.5 from any backend counts as one model. The first time a fallback is used, its vector for a fixed probe text must match the one stored in the index (cosine 0.85 or more: a quantised copy of the same model passes, another model doesn't), otherwise it is refused for that index. `coderag status` lists every backend and the active one. The older `embed.urls` still works (all URLs share `embed.model`), but not together with `[[embed.backends]]`.
+
+The embed server doesn't use a fixed port (8080 is often taken): with `embed.server.port = "auto"` (the default) `coderag embed-server` picks a random free port in 20000-60999 on first start, saves it in `<data_dir>/embed-server.port` and reuses it; it only picks a new one if the saved port is busy with something that isn't its own llama-server. A backend with `url = "auto"` means "the embed server's address" (host from `[embed.server]`, the saved port); it is skipped, and `coderag status` says "not started yet", until the server has started once. The indexer, watcher, search and MCP server only read the saved port. `embed.server.port = 8080` pins a port instead. `coderag status` shows the port in use.
 
 Index repos (names under the projects root, or paths; `--all` for every git repo there):
 
@@ -130,13 +132,29 @@ coderag search slugify --json             # the hits as JSON
 
 `hybrid` falls back to keyword results (and says so) when the embed server is unreachable; `semantic` needs it. Indexes built with a different embedding model than the configured one are skipped for vector search.
 
-### MCP server
+### MCP clients
 
-```sh
-claude mcp add coderag -- coderag mcp     # Claude Code: registers a stdio server
+`coderag mcp-install <client>` registers the stdio server (`coderag mcp`, by the absolute path of the running `coderag`) in the client's config: it merges only the `coderag` entry into the existing file, keeps a backup next to it (`<file>.coderag.bak`) and is safe to repeat. `--print` shows the snippet and target without writing; `--scope project` writes the project-level file where the client has one; `coderag mcp-install --list` lists the clients.
+
+| Client | Name | Config |
+|---|---|---|
+| Claude Code | `claude-code` | runs `claude mcp add --scope user coderag -- coderag mcp` (printed if `claude` isn't installed) |
+| Codex CLI | `codex` | `~/.codex/config.toml`, `[mcp_servers.coderag]` |
+| OpenCode | `opencode` | `~/.config/opencode/opencode.json`, `mcp` |
+| Gemini CLI | `gemini-cli` | `~/.gemini/settings.json`, `mcpServers` |
+| Antigravity (agy) | `agy` | `~/.gemini/config/mcp_config.json` (or `~/.gemini/antigravity/`), `mcpServers` |
+| Cursor | `cursor` | `~/.cursor/mcp.json`, `mcpServers` |
+| VS Code | `vscode` | user `mcp.json`, `servers` |
+| Claude Desktop | `claude-desktop` | `claude_desktop_config.json`, `mcpServers` |
+| anything else | `generic` | prints the JSON below |
+
+Any other MCP client takes the same entry (use the absolute path of `coderag` as `command`):
+
+```json
+{"mcpServers": {"coderag": {"command": "coderag", "args": ["mcp"]}}}
 ```
 
-Any MCP client can run `coderag mcp` (stdio). Tools:
+The server (`coderag mcp`, stdio) offers these tools:
 
 | Tool | Use it for |
 |---|---|

@@ -15,11 +15,11 @@ from coderag.config import (
 def test_defaults_when_missing(tmp_path):
     cfg = load_config(tmp_path / "nope.toml")
     assert cfg == Config()
-    assert [b.name for b in cfg.embed.resolved_backends()] == ["llama-server", "lmstudio", "ollama"]
+    assert [b.name for b in cfg.embed.backends] == ["llama-server", "lmstudio", "ollama"]
     assert cfg.embed.batch_size == 16
     assert cfg.embed.concurrency == 4
     assert cfg.embed.server.binary == "llama-server"
-    assert cfg.embed.server.port == 8080
+    assert cfg.embed.server.port == "auto"
     assert cfg.max_file_bytes == 1024 * 1024
     assert cfg.projects_root == Path("~/Projects").expanduser()
 
@@ -51,6 +51,7 @@ def test_env_var_selects_file(tmp_path, monkeypatch):
         ("[embed]\nconcurrency = 0", "embed.concurrency"),
         ("[embed]\nserver = 1", "embed.server"),
         ("[embed.server]\nport = 'x'", "embed.server.port"),
+        ("[embed.server]\nport = 0", "embed.server.port"),
         ("[embed.server]\nbinary = ''", "embed.server.binary"),
         ("[embed.server]\nextra_args = 'x'", "embed.server.extra_args"),
         ("[embed.server]\nextra_args = [1]", "embed.server.extra_args"),
@@ -133,7 +134,7 @@ def test_backends_parse(tmp_path):
         '[[embed.backends]]\nname = "b"\nurl = "http://b/v1"\nmodel = "m-b"\n'
         'api_key_env = "B_KEY"\nenv_file = "~/b.env"\n'
     )
-    a, b = load_config(p).embed.resolved_backends()
+    a, b = load_config(p).embed.resolved_backends(tmp_path)
     assert (a.name, a.model, a.api_key_env) == ("a", "m-a", "")
     assert (b.url, b.api_key_env, b.env_file) == (
         "http://b/v1",
@@ -145,7 +146,7 @@ def test_backends_parse(tmp_path):
 def test_urls_become_backends_with_the_canonical_model(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('[embed]\nurls = ["http://a/v1"]\nmodel = "m"\napi_key_env = "K"\n')
-    (b,) = load_config(p).embed.resolved_backends()
+    (b,) = load_config(p).embed.resolved_backends(tmp_path)
     assert (b.url, b.model, b.api_key_env) == ("http://a/v1", "m", "K")
 
 
@@ -182,6 +183,6 @@ def test_backend_key_from_its_own_env_file(tmp_path, monkeypatch):
     )
     monkeypatch.delenv("LM_KEY", raising=False)
     cfg = load_config(p).embed
-    a, b = cfg.resolved_backends()
+    a, b = cfg.resolved_backends(tmp_path)
     assert backend_api_key(cfg, a) == "secret"
     assert backend_api_key(cfg, b) is None

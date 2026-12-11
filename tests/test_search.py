@@ -356,3 +356,23 @@ def test_search_does_not_touch_the_index_files(indexes, searcher):
     after = {p.name: p.stat().st_mtime_ns for p in indexes.data_dir.glob("*.sqlite")}
     assert before == after
     shutil.rmtree(indexes.data_dir)  # open connections are closed per query: nothing to leak
+
+
+def test_server_states_reports_auth_failure(monkeypatch, tmp_path):
+    import httpx
+
+    from coderag.config import Config
+    from coderag.ports import write_port
+    from coderag.search import server_states
+
+    codes = iter([401, 200, 503])
+
+    def fake_get(url, **kw):
+        return httpx.Response(next(codes), request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    write_port(tmp_path, 23456)
+    states = [s for _, s in server_states(Config(data_dir=tmp_path))]
+    assert states[0].startswith("auth failed")
+    assert states[1] == "up (active)"
+    assert states[2] == "HTTP 503"

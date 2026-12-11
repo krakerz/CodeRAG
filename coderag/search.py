@@ -446,14 +446,23 @@ def server_states(cfg: Config) -> list[tuple[str, str]]:
     """(label, state) per embed backend; the first one that is up is marked active."""
     out = []
     active_seen = False
-    for b in cfg.embed.resolved_backends():
-        key = backend_api_key(cfg.embed, b)
+    e = cfg.embed
+    configured = e.resolved_backends(None) if e.urls else e.backends
+    for raw in configured:
+        b = e.resolve(raw, cfg.data_dir)
+        if b is None:
+            out.append((raw.name, "not started yet: run `coderag embed-server`"))
+            continue
+        key = backend_api_key(e, b)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         try:
             r = httpx.get(b.url.rstrip("/") + "/models", headers=headers, timeout=3.0)
-            state = "up" if r.status_code < 500 else f"HTTP {r.status_code}"
-        except httpx.HTTPError as e:
-            state = f"unreachable ({type(e).__name__})"
+            if r.status_code in (401, 403):
+                state = "auth failed (set the backend's api_key_env / env_file)"
+            else:
+                state = "up" if r.status_code < 400 else f"HTTP {r.status_code}"
+        except httpx.HTTPError as err:
+            state = f"unreachable ({type(err).__name__})"
         if state == "up" and not active_seen:
             state, active_seen = "up (active)", True
         out.append((b.url if b.name == b.url else f"{b.name} {b.url}", state))
@@ -486,7 +495,7 @@ class Searcher:
             # Interactive path: a short timeout and no backoff sleeps, so a dead server fails fast.
             e = self.cfg.embed
             cfg = dataclasses.replace(e, timeout_s=min(e.timeout_s, EMBED_QUERY_TIMEOUT_S))
-            self._embedder = Embedder(cfg, sleep=lambda _s: None)
+            self._embedder = Embedder(cfg, data_dir=self.cfg.data_dir, sleep=lambda _s: None)
             self._owned = True
         return self._embedder
 

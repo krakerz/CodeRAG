@@ -79,6 +79,12 @@ grep -q "lib.rs" <<<"$out" || fail "def search (rust)"
 out=$("$bin" search GoSprocket --mode def)
 grep -q "main.go" <<<"$out" || fail "def search (go)"
 
+step "mcp-install (nothing is written)"
+out=$("$bin" mcp-install --list)
+grep -q "claude-code" <<<"$out" || fail "mcp-install --list"
+out=$("$bin" mcp-install generic --print)
+grep -q '"mcpServers"' <<<"$out" || fail "mcp-install generic --print"
+
 step "mcp (stdio)"
 python3 "$here/smoke_mcp.py" "$bin" frobnicate_widget
 
