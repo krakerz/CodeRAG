@@ -92,3 +92,28 @@ def test_server_table_overrides(tmp_path):
     sv = load_config(p).embed.server
     assert (sv.binary, sv.port, sv.extra_args) == ("~/x/llama-server", 18080, ["-fa"])
     assert sv.parallel == 4
+
+
+def test_prefix_and_max_chars(tmp_path):
+    cfg = load_config(tmp_path / "nope.toml").embed
+    assert (cfg.document_prefix, cfg.query_prefix) == ("search_document: ", "search_query: ")
+    assert cfg.max_chars == 6000
+    p = tmp_path / "c.toml"
+    p.write_text('[embed]\ndocument_prefix = ""\nquery_prefix = "q: "\nmax_chars = 100\n')
+    cfg = load_config(p).embed
+    assert (cfg.document_prefix, cfg.query_prefix, cfg.max_chars) == ("", "q: ", 100)
+
+
+@pytest.mark.parametrize(
+    ("toml", "key"),
+    [
+        ("[embed]\nquery_prefix = 3", "embed.query_prefix"),
+        ("[embed]\ndocument_prefix = false", "embed.document_prefix"),
+        ("[embed]\nmax_chars = 0", "embed.max_chars"),
+    ],
+)
+def test_bad_prefix_values(tmp_path, toml, key):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ConfigError, match=key):
+        load_config(p)
