@@ -3,7 +3,7 @@ from coderag.store import open_store
 
 
 def test_stub_commands_exit_2(capsys):
-    for cmd in ("search", "bench"):
+    for cmd in ("bench",):
         assert main([cmd]) == 2
     assert "not implemented yet" in capsys.readouterr().err
 
@@ -72,3 +72,29 @@ def test_index_without_server_keeps_keyword_index(tmp_path, monkeypatch, capsys)
     assert main(["index", "app"]) == 0
     out = capsys.readouterr().out
     assert "pending" in out and "embedder unavailable" in out
+
+
+def test_search_modes_and_json(tmp_path, monkeypatch, capsys):
+    import json
+
+    _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app", "--no-embed"]) == 0
+    capsys.readouterr()
+    assert main(["search", "hello"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("1 hit (lexical)") and "app/a.py:1 [function hello]" in out
+    assert main(["search", "hello", "--mode", "def", "--json", "--repo", "APP"]) == 0
+    (hit,) = json.loads(capsys.readouterr().out)
+    assert hit["repo"] == "app" and hit["source"] == "def" and hit["match_line"] == 1
+    assert main(["search", "hello", "--repo", "nope"]) == 1
+    assert "no index for repo" in capsys.readouterr().err
+
+
+def test_search_hybrid_degrades_and_semantic_fails_without_server(tmp_path, monkeypatch, capsys):
+    _cli_cfg(tmp_path, monkeypatch)
+    assert main(["index", "app", "--no-embed"]) == 0
+    capsys.readouterr()
+    assert main(["search", "hello function", "--mode", "hybrid"]) == 0
+    assert "degraded: embedder unavailable" in capsys.readouterr().out
+    assert main(["search", "hello", "--mode", "semantic"]) == 1
+    assert "all embedding backends failed" in capsys.readouterr().err

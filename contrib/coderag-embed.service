@@ -2,13 +2,13 @@
 # Install: copy to ~/.config/systemd/user/, then
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now coderag-embed.service
-# `coderag` must be on the service's PATH (e.g. `uv tool install .`, which puts it in
-# ~/.local/bin); llama-server too, unless embed.server.binary is set in the config.
+# Expects `coderag` at ~/.local/bin/coderag (install.sh or `uv tool install .`); llama-server must
+# be on the service's PATH too, unless embed.server.binary is set in the config.
 [Unit]
 Description=CodeRAG embedding server (llama-server)
 
 [Service]
-ExecStart=/usr/bin/env coderag embed-server
+ExecStart=%h/.local/bin/coderag embed-server
 Restart=on-failure
 RestartSec=5
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin

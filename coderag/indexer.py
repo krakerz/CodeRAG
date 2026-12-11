@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import logging
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -210,6 +211,12 @@ def _embed_rounds(
         store.ensure_vectors(model, dim)
     except StoreError as e:
         raise IndexerError(f"{e} (run `coderag index {repo.name} --fresh`)") from e
+    # Fallback backends are checked against this vector (see Embedder._verify).
+    if (stored := store.get_meta("probe_vector")) is None and embedder.probe_vector:
+        store.set_meta("probe_vector", json.dumps(embedder.probe_vector))
+    elif stored:
+        with suppress(ValueError):
+            embedder.set_reference_probe(json.loads(stored))
     done = 0
     while done < total and (rows := store.chunks_missing_vectors(EMBED_ROUND)):
         texts = [

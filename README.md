@@ -6,7 +6,7 @@ Local code search for the repos under `~/Projects`: keyword and meaning-based se
 
 CodeRAG indexes each repo into its own SQLite file (tree-sitter chunks, FTS5, sqlite-vec vectors). Embeddings come from an OpenAI-compatible `/v1/embeddings` server; by default that is llama.cpp's `llama-server` running `nomic-embed-text-v1.5`, started by `coderag embed-server` on any GPU backend (Vulkan, ROCm, CUDA, Metal) or the CPU.
 
-Status: early development. Done so far: project skeleton and config, the per-repo SQLite store, tree-sitter chunking, the embedding client and server launcher, indexing and the file watcher. Search and MCP serving are not implemented yet.
+Status: early development. Done so far: project skeleton and config, the per-repo SQLite store, tree-sitter chunking, the embedding client and server launcher, indexing, the file watcher, search and the MCP server.
 
 ## Features
 
@@ -17,23 +17,57 @@ Status: early development. Done so far: project skeleton and config, the per-rep
 - `coderag watch` keeps all indexes current with inotify and catches up on start; embeddings that could not be computed (embedder down or busy) are retried every 5 minutes while keyword data stays usable.
 - Ignore rules: `.gitignore` files, `.git/info/exclude`, a projects-root ignore file (`~/Projects/.coderagignore`, gitignore syntax, can exclude whole repos) and a built-in list (build output, dependency trees, binaries, files over 1 MB, secrets, lock files).
 - `coderag status` shows every index (files, chunks, symbols, vectors, pending, model, last run) and whether the embed server answers.
-- Other OpenAI-compatible embedders (e.g. LM Studio) work by changing `embed.urls`.
+- `coderag search` and an MCP server (`coderag mcp`) with four tools: definition-first keyword search, symbol lookup, hybrid keyword + meaning search (RRF) and index status. Passages come back as `repo/path:line` plus code, not whole files.
+- Automatic fallback: when `llama-server` isn't installed or doesn't answer, embeddings come from LM Studio or Ollama (`[[embed.backends]]`, each with its own model id), and a fallback serving a different model is refused for an index.
+- `coderag llama-install` downloads the official prebuilt `llama-server` (Vulkan, ROCm, CUDA, CPU or macOS) or builds it from source, no root needed.
 
 ## Dependencies
 
 ### Runtime
 
+- Linux x86_64 (the release build bundles Python, the tree-sitter grammars and sqlite-vec)
+- An embedding server: llama.cpp `llama-server` (`coderag llama-install` fetches a prebuilt one or builds it from source), or LM Studio / Ollama as fallbacks
+
+### Build
+
 - Python 3.12 or newer
 - [uv](https://docs.astral.sh/uv/)
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) with its `llama-server` binary, built for any backend (Arch: the `llama-cpp` package; other distros: their llama.cpp package or a source build)
 
 ## Installation
 
+Download `coderag-<version>-linux-x86_64.tar.gz` (and its `.sha256`) from the [GitHub releases](https://github.com/krakerz/CodeRAG/releases), then:
+
 ```sh
-uv tool install .   # puts `coderag` on your PATH
-# or, for development:
-uv sync
+sha256sum -c coderag-<version>-linux-x86_64.tar.gz.sha256
+tar -xzf coderag-<version>-linux-x86_64.tar.gz
+cd coderag-<version>-linux-x86_64
+./install.sh
 ```
+
+No Python or uv needed. `install.sh` puts the program in `~/.local/opt/coderag`, links it as `~/.local/bin/coderag` (make sure that is on your `PATH`) and copies the systemd user units to `~/.config/systemd/user/` without enabling them. Then:
+
+```sh
+coderag llama-install                      # llama-server, the embedder
+coderag embed-server --download-only       # the embedding model
+cp contrib/config.example.toml ~/.config/coderag/config.toml   # optional
+systemctl --user daemon-reload
+systemctl --user enable --now coderag-embed.service coderag-watch.service
+claude mcp add coderag -- coderag mcp
+```
+
+Uninstall with `./install.sh --uninstall` (indexes in `~/.local/share/coderag` and the config stay). With `uv` instead: `uv tool install .` from a checkout gives the same `~/.local/bin/coderag`, and the same units work.
+
+## Updating
+`coderag update` installs the latest published release (`--check` only reports: exit 0 up to date, 1 update available, 2 error; `--yes` skips the question). It verifies the SHA-256, swaps the install atomically (the old one is restored on any failure) and restarts `coderag-embed`/`coderag-watch` if they are running. The repository is private, so it needs a token in `GITHUB_TOKEN` or `GH_TOKEN`, or a logged-in `gh`. Copies installed with `uv tool` or run from a checkout print the right upgrade command instead (`uv tool upgrade coderag` / `git pull`). It does not refresh the systemd units; re-run `install.sh` from the new tarball for that.
+
+## Building from source
+```sh
+uv sync --group build
+packaging/build.sh        # dist/coderag/ (PyInstaller onedir, tree-sitter grammars and sqlite-vec bundled)
+packaging/smoke.sh        # offline smoke test of the built binary
+packaging/make-tarball.sh # dist/coderag-<version>-linux-<arch>.tar.gz + .sha256
+```
+The first build downloads the tree-sitter grammars (about 24 MB) into `build/tslp-cache`; the built app never downloads anything. CI builds on ubuntu-22.04 for an older glibc.
 
 ## Usage
 
@@ -47,7 +81,16 @@ coderag embed-server --print-cmd       # show the llama-server command and exit
 coderag embed-server                   # run it (the process becomes llama-server)
 ```
 
-If `llama-server` isn't on `PATH`, set it in the config:
+Get `llama-server` if you don't have it (a prebuilt release into `~/.local/opt/llama.cpp`, found by `embed-server` without any config):
+
+```sh
+coderag llama-install                          # prebuilt; backend auto-detected (Vulkan if present, else CPU)
+coderag llama-install --backend rocm           # vulkan | rocm | cuda | cpu
+coderag llama-install --from-source            # clone, cmake and build under ~/.local/src (names missing tools, installs nothing)
+coderag llama-install --prefix DIR --write-config   # elsewhere; sets [embed.server] binary in the config
+```
+
+If `llama-server` isn't on `PATH` or in the default location, set it in the config:
 
 ```toml
 [embed.server]
@@ -56,7 +99,9 @@ binary = "~/path/to/llama.cpp/bin/llama-server"
 
 To run it as a service, copy `contrib/coderag-embed.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-embed.service` (`coderag` must be on the service's `PATH`).
 
-To use LM Studio instead, set `embed.urls`, `embed.model` and `embed.api_key_env` as shown in the commented block of the example config.
+### Embedder backends and fallback
+
+`[[embed.backends]]` lists the servers in order; the first one that answers is used and the others are fallbacks. Defaults: `llama-server` (`127.0.0.1:8080`), LM Studio (`127.0.0.1:1234`, key from `$CODERAG_LMSTUDIO_API_KEY`) and Ollama (`127.0.0.1:11434`), each with the id its server uses for nomic-embed-text v1.5. A backend that is down or doesn't serve its model is skipped for a minute; the switch is logged. `embed.model` names the vectors in the index, so v1.5 from any backend counts as one model. The first time a fallback is used, its vector for a fixed probe text must match the one stored in the index (cosine 0.85 or more: a quantised copy of the same model passes, another model doesn't), otherwise it is refused for that index. `coderag status` lists every backend and the active one. The older `embed.urls` still works (all URLs share `embed.model`), but not together with `[[embed.backends]]`.
 
 Index repos (names under the projects root, or paths; `--all` for every git repo there):
 
@@ -71,7 +116,36 @@ If the embed server is unreachable, `index` finishes the keyword index, records 
 
 Keep everything current: `coderag watch` (needs the embedder for new vectors, not for keyword data). As a service, copy `contrib/coderag-watch.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-watch.service`; it starts after `coderag-embed.service`.
 
-Roadmap: hybrid search and an MCP server.
+Search (all indexes, or one with `--repo`; the default mode is `lexical`):
+
+```sh
+coderag search slugify                    # definition-first keyword search
+coderag search Store.upsert_file          # qualified names match their last segment
+coderag search '"exact phrase"'           # quote a phrase
+coderag search Embedder --mode def        # symbol table only: where is it defined
+coderag search "how are binary files skipped" --mode hybrid   # keyword + vectors (RRF)
+coderag search "retry failed requests" --mode semantic --repo MyRepo --limit 5
+coderag search slugify --json             # the hits as JSON
+```
+
+`hybrid` falls back to keyword results (and says so) when the embed server is unreachable; `semantic` needs it. Indexes built with a different embedding model than the configured one are skipped for vector search.
+
+### MCP server
+
+```sh
+claude mcp add coderag -- coderag mcp     # Claude Code: registers a stdio server
+```
+
+Any MCP client can run `coderag mcp` (stdio). Tools:
+
+| Tool | Use it for |
+|---|---|
+| `code_search(query, repo?, limit?)` | a known name or exact phrase; definitions first, then BM25 |
+| `code_def(symbol, repo?, limit?)` | where a function, class, method or type is defined |
+| `code_hybrid(question, repo?, limit?)` | a description or question; keyword + vector fusion |
+| `code_status()` | indexes (files, chunks, vectors, pending, model, last run) and the embed server |
+
+Each hit is `<repo>/<path>:<line> [<kind> <symbol>] (lines a-b)` followed by the passage (at most 40 lines) in a fenced block, under a header with the hit count and any degraded note.
 
 ---
 

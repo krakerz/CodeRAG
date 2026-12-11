@@ -6,7 +6,7 @@ import time
 import httpx
 import pytest
 
-from coderag.config import EmbedConfig
+from coderag.config import BackendConfig, EmbedConfig
 from coderag.embed import Embedder, EmbedError, EmbedUnavailable
 from coderag.store import open_store
 
@@ -281,3 +281,114 @@ def test_live_server():
         return sum(x * y for x, y in zip(a, b, strict=True))
 
     assert dot(q, docs[0]) > dot(q, docs[1])
+
+
+def backends_cfg(**kw):
+    bs = [
+        BackendConfig("llama", "http://llama/v1", "m-llama"),
+        BackendConfig("lms", "http://lms/v1", "m-lms", "LMS_KEY"),
+    ]
+    return EmbedConfig(backends=bs, batch_size=1, concurrency=1, **kw)
+
+
+def test_each_backend_gets_its_own_model_and_key(monkeypatch):
+    monkeypatch.setenv("LMS_KEY", "k-lms")
+    srv = Server(lambda r, i: httpx.Response(500, text="boom") if r.url.host == "llama" else None)
+    emb = Embedder(backends_cfg(), transport=httpx.MockTransport(srv), sleep=lambda s: None)
+    emb.embed(["a"])
+    llama, lms = srv.requests[0], srv.requests[-1]
+    assert json.loads(llama.content)["model"] == "m-llama"
+    assert "authorization" not in llama.headers
+    assert json.loads(lms.content)["model"] == "m-lms"
+    assert lms.headers["authorization"] == "Bearer k-lms"
+    assert emb.active_backend == "lms"
+
+
+@pytest.mark.parametrize(
+    "resp",
+    [
+        httpx.Response(404, json={"error": "nope"}),
+        httpx.Response(400, json={"error": {"message": "Model 'm-llama' not found"}}),
+    ],
+)
+def test_model_missing_means_unavailable_not_an_error(resp):
+    srv = Server(lambda r, i: resp if r.url.host == "llama" else None)
+    emb = Embedder(backends_cfg(), transport=httpx.MockTransport(srv), sleep=lambda s: None)
+    assert emb.embed(["a"]) == [vec_for("search_document: a")]
+    assert srv.hosts() == ["llama", "lms"]  # not retried
+    emb.embed(["b"])
+    assert srv.hosts()[2:] == ["lms"]  # cooling down
+
+
+def test_switch_is_logged(caplog):
+    caplog.set_level("INFO", logger="coderag.embed")
+    now = [0.0]
+    dead = [True]
+    srv = Server(lambda r, i: httpx.Response(503) if dead[0] and r.url.host == "llama" else None)
+    emb = Embedder(
+        backends_cfg(),
+        transport=httpx.MockTransport(srv),
+        clock=lambda: now[0],
+        sleep=lambda s: None,
+    )
+    emb.embed(["a"])
+    emb.embed(["b"])
+    now[0], dead[0] = 100.0, False
+    emb.embed(["c"])
+    msgs = [
+        r.getMessage()
+        for r in caplog.records
+        if "embedding via" in r.getMessage() or "switched" in r.getMessage()
+    ]
+    assert len(msgs) == 2 and "lms" in msgs[0] and "from lms to llama" in msgs[1]
+
+
+def _probe_server(lms_vec):
+    def handler(request, inputs):
+        if request.url.host == "llama":
+            return httpx.Response(500, text="boom")
+        if inputs == ["search_query: probe"]:
+            return httpx.Response(
+                200, json={"data": [{"index": 0, "embedding": lms_vec, "object": "embedding"}]}
+            )
+
+    return Server(handler)
+
+
+def test_fallback_with_matching_probe_is_used():
+    ref = vec_for("search_query: probe")
+    srv = _probe_server([x * 1.001 for x in ref])
+    emb = Embedder(backends_cfg(), transport=httpx.MockTransport(srv), sleep=lambda s: None)
+    emb.set_reference_probe(ref)
+    assert emb.embed(["a"]) == [vec_for("search_document: a")]
+    assert ["search_query: probe"] in srv.inputs
+
+
+def test_fallback_with_other_model_is_refused(caplog):
+    ref = vec_for("search_query: probe")
+    srv = _probe_server([-ref[3], ref[2], -ref[1], ref[0]])
+    emb = Embedder(backends_cfg(), transport=httpx.MockTransport(srv), sleep=lambda s: None)
+    emb.set_reference_probe(ref)
+    with pytest.raises(EmbedUnavailable, match="refused"):
+        emb.embed(["a"])
+    assert "refused for this index" in caplog.text
+    lms = [json.loads(r.content)["input"] for r in srv.requests if r.url.host == "lms"]
+    assert lms == [["search_query: probe"]]  # no real text went to that backend
+    n = len(srv.requests)
+    with pytest.raises(EmbedUnavailable):
+        emb.embed(["a"])
+    assert all(r.url.host == "llama" for r in srv.requests[n:])
+
+
+def test_primary_is_never_probe_checked():
+    srv = Server()
+    emb = Embedder(backends_cfg(), transport=httpx.MockTransport(srv), sleep=lambda s: None)
+    emb.set_reference_probe([1.0, 0.0, 0.0, 0.0])
+    emb.embed(["a"])
+    assert srv.hosts() == ["llama"]
+
+
+def test_probe_keeps_its_vector():
+    emb = make(Server())
+    emb.probe()
+    assert emb.probe_vector == vec_for("search_query: probe")

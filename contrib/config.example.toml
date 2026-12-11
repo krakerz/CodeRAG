@@ -7,9 +7,8 @@ ignore_file = "~/Projects/.coderagignore"
 max_file_bytes = 1048576
 
 [embed]
-# Primary first; later URLs are fallbacks. The default is the llama-server that
-# `coderag embed-server` starts (host/port from [embed.server] below).
-urls = ["http://127.0.0.1:8080/v1"]
+# Canonical model id: names the vectors in the index and keys the vector cache, so
+# nomic-embed-text v1.5 from any backend below counts as the same model.
 model = "nomic-embed-text-v1.5"
 batch_size = 16
 concurrency = 4
@@ -19,15 +18,37 @@ document_prefix = "search_document: "
 query_prefix = "search_query: "
 # Texts the server rejects as too large are retried truncated to this many characters.
 max_chars = 6000
-# Name of the env var holding the API key (the key itself never goes in this file).
+# Legacy alternative to [[embed.backends]] (not both): plain URLs that all use `model`
+# above, with this key variable.
+# urls = ["http://127.0.0.1:8080/v1"]
+# api_key_env = "CODERAG_EMBED_API_KEY"
+# env_file = "~/.config/coderag/embed.env"
 api_key_env = "CODERAG_EMBED_API_KEY"
+
+# Backends are tried in order; the first one that answers is used, the rest are fallbacks
+# (a backend that is down, or doesn't serve its model, is skipped for a minute). `model` is the
+# id that server knows the model by. A fallback is refused for an index when its vector for a
+# fixed probe text differs from the index's (a different model, not just another quantisation).
+# `coderag embed-server` starts the llama-server entry (host/port from [embed.server]);
+# `coderag llama-install` fetches the llama-server binary.
+[[embed.backends]]
+name = "llama-server"
+url = "http://127.0.0.1:8080/v1"
+model = "nomic-embed-text-v1.5"
+
+[[embed.backends]]
+name = "lmstudio"
+url = "http://127.0.0.1:1234/v1"
+model = "text-embedding-nomic-embed-text-v1.5"
+# Name of the env var holding the API key (the key itself never goes in this file).
+api_key_env = "CODERAG_LMSTUDIO_API_KEY"
 # Optional dotenv file to read that variable from.
 # env_file = "~/.config/coderag/embed.env"
 
-# Alternative: LM Studio instead of llama-server.
-# urls = ["http://127.0.0.1:1234/v1"]
-# model = "text-embedding-nomic-embed-text-v1.5"
-# api_key_env = "LMSTUDIO_API_KEY"
+[[embed.backends]]
+name = "ollama"
+url = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
 
 # Used by `coderag embed-server` only.
 [embed.server]

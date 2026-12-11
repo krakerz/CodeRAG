@@ -1,0 +1,75 @@
+name: CI build
+# Called by pr-check.yml (every PR push) and build.yml (fallback build on main): one
+# definition, so a PR builds exactly what a release ships.
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: Also build, smoke-test and package the standalone app (false = tests only)
+        type: boolean
+        default: true
+      upload:
+        description: Upload the tarball as build-linux-<tree>
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  UV_LOCKED: "1" # fail when uv.lock is out of date instead of silently re-resolving
+
+jobs:
+  test:
+    # ubuntu-22.04 (glibc 2.35, pinned 2026-12): the oldest runner image still offered, so
+    # the built app runs on older distros too. Move it when GitHub retires the image.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pytest -q
+
+  build:
+    if: inputs.build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Build the standalone app
+        run: packaging/build.sh
+      - name: Smoke test (offline)
+        run: packaging/smoke.sh
+      - name: Package
+        id: bundle
+        run: |
+          packaging/make-tarball.sh
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - name: Install from the tarball into a scratch HOME
+        run: |
+          scratch="$RUNNER_TEMP/install-test"
+          mkdir -p "$scratch/home" "$scratch/x"
+          tar -xzf dist/coderag-*-linux-x86_64.tar.gz -C "$scratch/x"
+          HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" "$scratch"/x/*/install.sh
+          "$scratch/home/.local/bin/coderag" --version
+          "$scratch/home/.local/bin/coderag" --help >/dev/null
+      - if: inputs.upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-linux-${{ steps.bundle.outputs.tree }}
+          path: |
+            dist/coderag-*-linux-x86_64.tar.gz
+            dist/coderag-*-linux-x86_64.tar.gz.sha256
+          retention-days: 7
+          if-no-files-found: error

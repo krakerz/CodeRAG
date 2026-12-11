@@ -1,0 +1,92 @@
+#!/bin/sh
+# Installs CodeRAG for the current user: no root, no Python needed.
+#   ~/.local/opt/coderag          the program directory (replaced atomically, kept as .old until done)
+#   ~/.local/bin/coderag          symlink to it
+#   ~/.config/systemd/user/       the two service units (copied, never enabled or started)
+# Usage: ./install.sh [--uninstall]
+set -eu
+
+: "${HOME:?HOME is not set}"
+opt="$HOME/.local/opt/coderag"
+bin_dir="$HOME/.local/bin"
+unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+units="coderag-embed.service coderag-watch.service"
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+
+case "${1:-}" in
+    "") ;;
+    --uninstall) mode=uninstall ;;
+    -h | --help)
+        sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+        exit 0
+        ;;
+    *) die "unknown option: $1 (try --help)" ;;
+esac
+
+if [ "${mode:-}" = uninstall ]; then
+    echo "If the services are running, stop them first:"
+    echo "  systemctl --user disable --now coderag-watch.service coderag-embed.service"
+    link="$bin_dir/coderag"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$opt/coderag" ]; then
+        rm -f "$link"
+    fi
+    for u in $units; do rm -f "$unit_dir/$u"; done
+    rm -rf "$opt" "$opt.old"
+    echo "Removed $opt, the $link symlink and the service units."
+    echo "Indexes and config stay (~/.local/share/coderag, ~/.config/coderag); delete them by hand."
+    echo "Then: systemctl --user daemon-reload"
+    exit 0
+fi
+
+here=$(cd "$(dirname "$0")" && pwd)
+[ -x "$here/coderag/coderag" ] || die "$here/coderag/coderag not found: run this from the unpacked release"
+
+mkdir -p "$(dirname "$opt")" "$bin_dir" "$unit_dir"
+stage=$(mktemp -d "$(dirname "$opt")/.coderag-install.XXXXXX")
+trap 'rm -rf "$stage"' EXIT INT TERM
+
+# Copy next to the target so the final move is a rename, then swap; a failure puts the old one back.
+cp -a "$here/coderag" "$stage/coderag"
+rm -rf "$opt.old"
+if [ -e "$opt" ]; then mv "$opt" "$opt.old"; fi
+if ! mv "$stage/coderag" "$opt"; then
+    if [ -e "$opt.old" ]; then mv "$opt.old" "$opt"; fi
+    die "couldn't move the new program into place; the previous install was restored"
+fi
+if ! "$opt/coderag" --version >/dev/null 2>&1; then
+    rm -rf "$opt"
+    if [ -e "$opt.old" ]; then mv "$opt.old" "$opt"; fi
+    die "the new program doesn't start; the previous install was restored"
+fi
+rm -rf "$opt.old"
+
+# Replace the symlink in one step; a running `coderag` keeps its old inode.
+if [ -e "$bin_dir/coderag" ] && [ "$(readlink "$bin_dir/coderag" 2>/dev/null || true)" != "$opt/coderag" ]; then
+    echo "Replacing existing $bin_dir/coderag (was: $(readlink "$bin_dir/coderag" 2>/dev/null || echo 'a regular file'))"
+fi
+ln -s "$opt/coderag" "$bin_dir/.coderag.$$"
+mv -f "$bin_dir/.coderag.$$" "$bin_dir/coderag"
+
+if [ -d "$here/contrib" ]; then
+    for u in $units; do
+        [ -f "$here/contrib/$u" ] && cp -f "$here/contrib/$u" "$unit_dir/$u"
+    done
+fi
+
+echo "Installed $("$opt/coderag" --version) to $opt"
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) echo "Note: $bin_dir is not on your PATH." ;;
+esac
+cat <<EOF
+
+Next steps:
+  coderag llama-install        # fetch llama.cpp's llama-server (the embedder)
+  coderag embed-server --download-only   # fetch the embedding model
+  cp "$here/contrib/config.example.toml" ~/.config/coderag/config.toml   # optional; edit as needed
+  systemctl --user daemon-reload
+  systemctl --user enable --now coderag-embed.service coderag-watch.service
+  claude mcp add coderag -- coderag mcp
+Update later with: coderag update
+EOF

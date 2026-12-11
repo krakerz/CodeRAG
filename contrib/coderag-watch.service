@@ -2,14 +2,14 @@
 # Install: copy to ~/.config/systemd/user/, then
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now coderag-watch.service
-# `coderag` must be on the service's PATH (e.g. `uv tool install .`, which puts it in ~/.local/bin).
+# Expects `coderag` at ~/.local/bin/coderag (install.sh or `uv tool install .`).
 [Unit]
 Description=CodeRAG index watcher
 Wants=coderag-embed.service
 After=coderag-embed.service
 
 [Service]
-ExecStart=/usr/bin/env coderag watch
+ExecStart=%h/.local/bin/coderag watch
 Restart=on-failure
 RestartSec=5
 Nice=10

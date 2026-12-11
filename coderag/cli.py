@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import json
 import logging
 import sys
 from collections.abc import Sequence
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-import httpx
-
-from coderag.config import Config, ConfigError, embed_api_key, load_config
-from coderag.embed import Embedder
+from coderag import llama_install
+from coderag import update as update_cmd
+from coderag.config import Config, ConfigError, load_config
+from coderag.embed import Embedder, EmbedError
 from coderag.embed_server import run as run_embed_server
 from coderag.ignore import Ignorer
 from coderag.indexer import (
@@ -19,23 +21,15 @@ from coderag.indexer import (
     discover_repos,
     index_repo,
 )
+from coderag.search import Searcher, SearchError, format_result, server_states
 from coderag.store import StoreError, list_index_files, read_index_meta
+from coderag.version import __version__
 
-NOT_IMPLEMENTED = ("search", "bench")
+NOT_IMPLEMENTED = ("bench",)
 
 
 def _server_status(cfg: Config) -> list[str]:
-    key = embed_api_key(cfg.embed)
-    headers = {"Authorization": f"Bearer {key}"} if key else {}
-    lines = []
-    for url in cfg.embed.urls:
-        try:
-            r = httpx.get(url.rstrip("/") + "/models", headers=headers, timeout=3.0)
-            state = "up" if r.status_code < 500 else f"HTTP {r.status_code}"
-        except httpx.HTTPError as e:
-            state = f"unreachable ({type(e).__name__})"
-        lines.append(f"embed server {url}: {state}")
-    return lines
+    return [f"embed server {url}: {state}" for url, state in server_states(cfg)]
 
 
 def _size(path: Path) -> int:
@@ -163,8 +157,41 @@ def _watch() -> int:
     return run(load_config())
 
 
+def _search(args: argparse.Namespace) -> int:
+    logging.basicConfig(
+        level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(message)s"
+    )
+    with Searcher(load_config()) as searcher:
+        try:
+            if args.mode == "def":
+                result = searcher.find_definition(args.query, args.repo, args.limit)
+            elif args.mode == "semantic":
+                result = searcher.search_semantic(args.query, args.repo, args.limit)
+            elif args.mode == "hybrid":
+                result = searcher.search_hybrid(args.query, args.repo, args.limit)
+            else:
+                result = searcher.search_lexical(args.query, args.repo, args.limit)
+        except (SearchError, EmbedError) as e:
+            print(f"coderag search: {e}", file=sys.stderr)
+            return 1
+    if args.json:
+        print(json.dumps([dataclasses.asdict(h) for h in result.hits], indent=2))
+        if result.note:
+            print(result.note, file=sys.stderr)
+    else:
+        print(format_result(result, args.mode))
+    return 0
+
+
+def _mcp() -> int:
+    from coderag.mcp_server import run
+
+    return run()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="coderag", description="Local code RAG.")
+    parser.add_argument("--version", action="version", version=f"coderag {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in NOT_IMPLEMENTED:
         sub.add_parser(name, help=f"{name} (not implemented yet)")
@@ -173,15 +200,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     ix.add_argument("--all", action="store_true", help="every repo under the projects root")
     ix.add_argument("--fresh", action="store_true", help="drop the index and rebuild it")
     ix.add_argument("--no-embed", action="store_true", help="keyword index only")
+    sp = sub.add_parser("search", help="search the indexes")
+    sp.add_argument(
+        "query", help="a name or phrase (lexical, def) or a question (semantic, hybrid)"
+    )
+    sp.add_argument("--repo", help="only this repo (name or slug)")
+    sp.add_argument("--mode", choices=("lexical", "def", "semantic", "hybrid"), default="lexical")
+    sp.add_argument("--limit", type=int, default=10)
+    sp.add_argument("--json", action="store_true", help="print the hits as JSON")
+    sub.add_parser("mcp", help="run the MCP server on stdio")
     sub.add_parser("watch", help="keep all indexes current (inotify)")
     sub.add_parser("status", help="show every index and whether the embed server answers")
     es = sub.add_parser("embed-server", help="run llama-server as the embedder")
     es.add_argument("--download-only", action="store_true", help="fetch the model and exit")
     es.add_argument("--print-cmd", action="store_true", help="print the command and exit")
+    llama_install.add_parser(sub)
+    update_cmd.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command in NOT_IMPLEMENTED:
         print(f"coderag {args.command}: not implemented yet", file=sys.stderr)
         return 2
+    if args.command == "llama-install":
+        return llama_install.run(args)
+    if args.command == "update":
+        return update_cmd.run(args)
     try:
         if args.command == "embed-server":
             return run_embed_server(
@@ -191,6 +233,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _index(args)
         if args.command == "watch":
             return _watch()
+        if args.command == "search":
+            return _search(args)
+        if args.command == "mcp":
+            return _mcp()
         return _status()
     except (ConfigError, IndexerError, StoreError) as e:
         print(f"coderag: {e}", file=sys.stderr)
