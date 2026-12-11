@@ -376,3 +376,155 @@ def test_server_states_reports_auth_failure(monkeypatch, tmp_path):
     assert states[0].startswith("auth failed")
     assert states[1] == "up (active)"
     assert states[2] == "HTTP 503"
+
+
+def test_test_path_helpers():
+    for p in (
+        "tests/test_auth.py",
+        "src/foo/test/helper.py",
+        "pkg/__tests__/Button.test.tsx",
+        "spec/user_spec.rb",
+        "src/auth_test.go",
+        "Tests/FooTests.cs",
+        "src/BarTest.kt",
+        "src/BazTest.java",
+        "fake_store.py",
+        "conftest.py",
+    ):
+        assert search._is_test_path(p), p
+    for p in ("src/auth.py", "src/testing_utils.py", "contest.py", "src/protest.rs"):
+        assert not search._is_test_path(p), p
+
+    assert search._query_wants_tests("how do pytest fixtures work")
+    assert search._query_wants_tests("mock auth")
+    assert not search._query_wants_tests("how does auth work")
+
+
+def test_test_path_demotion_lexical_def_and_hybrid(cfg, server):
+    with make_embedder(cfg, server) as emb:
+        build(
+            cfg,
+            "Demo",
+            {
+                "tests/test_alpha.py": (
+                    "def render_widget():\n    return 'alpha'\n"
+                    "def test_only_helper():\n    return 'only_in_tests'\n"
+                ),
+                "src/z_widget.py": "def render_widget():\n    return 'alpha beta beta beta'\n",
+            },
+            emb,
+        )
+        s = Searcher(cfg, emb)
+        # Definition + lexical: impl beats test for general query
+        lex = s.search_lexical("render_widget")
+        assert lex.hits[0].path == "src/z_widget.py"
+        defn = s.find_definition("render_widget")
+        assert defn.hits[0].path == "src/z_widget.py"
+
+        # Hybrid: impl beats test even when test ranks #1 in both vecs and bm25
+        hyb = s.search_hybrid("alpha")
+        assert hyb.hits[0].path == "src/z_widget.py"
+
+        # When query asks for tests, test file is NOT demoted
+        hyb_test = s.search_hybrid("test alpha")
+        assert hyb_test.hits[0].path == "tests/test_alpha.py"
+
+        # Query that only matches test files still returns test files at #1
+        only = s.search_lexical("only_in_tests")
+        assert [h.path for h in only.hits] == ["tests/test_alpha.py"]
+
+
+def test_changelog_demotion_in_hybrid(cfg, server):
+    assert search._is_changelog_path("CHANGELOG.md")
+    assert search._is_changelog_path("docs/History.md")
+    assert not search._is_changelog_path("README.md")
+    assert search._query_wants_changelog("show release notes for v2")
+    assert search._query_wants_changelog("changelog alpha")
+    assert not search._query_wants_changelog("how does alpha work")
+
+    with make_embedder(cfg, server) as emb:
+        build(
+            cfg,
+            "Demo",
+            {
+                "CHANGELOG.md": "# Changelog\n\n" + "alpha gamma alpha gamma\n" * 8,
+                "src/engine.py": "def run():\n    return 'alpha gamma'\n",
+            },
+            emb,
+        )
+        s = Searcher(cfg, emb)
+        hyb = s.search_hybrid("alpha gamma")
+        assert hyb.hits[0].path == "src/engine.py"
+
+        hyb_cl = s.search_hybrid("changelog alpha gamma")
+        assert hyb_cl.hits[0].path == "CHANGELOG.md"
+
+
+def test_qualified_symbol_filters_unrelated_bare_members(cfg):
+    build(
+        cfg,
+        "RustApp",
+        {
+            "src/config.rs": "pub fn load() -> i32 {\n    1\n}\n",
+            "src/tokens.rs": "pub fn load() -> i32 {\n    2\n}\n",
+            "src/auth.rs": "pub fn set() -> i32 {\n    3\n}\n",
+            "src/dnd.rs": "pub fn set() -> i32 {\n    4\n}\n",
+        },
+    )
+    s = Searcher(cfg)
+    r_tok = s.find_definition("tokens::load")
+    assert [h.path for h in r_tok.hits] == ["src/tokens.rs"]
+    r_lex = s.search_lexical("tokens::load")
+    defs = [h for h in r_lex.hits if h.source == "def"]
+    assert [h.path for h in defs] == ["src/tokens.rs"]
+
+    r_dnd = s.find_definition("dnd::set")
+    assert [h.path for h in r_dnd.hits] == ["src/dnd.rs"]
+
+    # Prefix fallback with qualifier
+    r_pref = s.find_definition("tokens::lo")
+    assert [h.path for h in r_pref.hits] == ["src/tokens.rs"]
+
+
+def test_primary_definition_kind_beats_impl_in_earlier_file(cfg):
+    build(
+        cfg,
+        "ClientApp",
+        {
+            "src/emby/auth.rs": "impl EmbyClient {\n    fn auth(&self) {}\n}\n",
+            "src/emby/browse.rs": "impl EmbyClient {\n    fn browse(&self) {}\n}\n",
+            "src/emby/library.rs": "impl EmbyClient {\n    fn lib(&self) {}\n}\n",
+            "src/emby/mod.rs": "pub struct EmbyClient {\n    pub url: String,\n}\n",
+        },
+    )
+    s = Searcher(cfg)
+    defn = s.find_definition("EmbyClient")
+    assert defn.hits[0].path == "src/emby/mod.rs"
+    assert defn.hits[0].kind == "struct"
+
+    lex = s.search_lexical("EmbyClient")
+    assert lex.hits[0].path == "src/emby/mod.rs"
+    assert lex.hits[0].kind == "struct"
+
+
+def test_large_class_definition_stitches_subsequent_chunks(cfg):
+    # Generate a class large enough that chunker.py splits header + method chunks (>1500 chars)
+    methods = "\n\n".join(
+        f"    def method_{i}(self, x):\n"
+        f"        \"\"\"Method {i} does work on x with a long docstring padding.\"\"\"\n"
+        f"        val_{i} = x + {i} * 12345\n"
+        f"        return val_{i}"
+        for i in range(18)
+    )
+    src = f'class BigSearcher:\n    """Top-level searcher."""\n\n{methods}\n'
+    build(cfg, "BigRepo", {"big.py": src})
+    s = Searcher(cfg)
+    r = s.find_definition("BigSearcher")
+    (h,) = r.hits
+    lines = h.passage.splitlines()
+    assert len(lines) == search.MAX_PASSAGE_LINES
+    assert h.start_line == 1
+    assert h.end_line == search.MAX_PASSAGE_LINES
+    assert "class BigSearcher:" in lines[0]
+    assert "def method_0" in h.passage
+    assert "def method_5" in h.passage

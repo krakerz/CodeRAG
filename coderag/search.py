@@ -7,6 +7,7 @@ replaces the files, so no connection is kept across queries.
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import json
 import logging
 import re
@@ -30,10 +31,46 @@ MAX_PER_FILE = 3
 MAX_PASSAGE_LINES = 40
 RRF_K = 60
 DEF_BONUS = 0.5  # share of a rank-1 RRF contribution given to a definition named in the question
+TEST_PATH_FACTOR = 0.65
+CHANGELOG_FACTOR = 0.55
+SECONDARY_KIND_FACTOR = 0.85
 # FTS5 bm25() column weights, in the order of chunks_fts(text, path, symbols).
 BM25_WEIGHTS = (1.0, 3.0, 10.0)
 LEXICAL_OVER_FETCH = 5  # candidates per repo per hit wanted: the per-file cap discards some
 EMBED_QUERY_TIMEOUT_S = 15.0
+
+_TEST_DIRS = frozenset(("test", "tests", "__tests__", "spec", "specs"))
+_TEST_FILE_PATTERNS = (
+    "test_*.py",
+    "*_test.*",
+    "*.test.*",
+    "*.spec.*",
+    "*tests.cs",
+    "*test.cs",
+    "*test.kt",
+    "*test.java",
+    "fake*.py",
+    "conftest.py",
+)
+_TEST_QUERY_WORDS = frozenset(
+    {
+        "test",
+        "tests",
+        "testing",
+        "spec",
+        "specs",
+        "mock",
+        "mocks",
+        "fixture",
+        "fixtures",
+        "pytest",
+        "unittest",
+        "conftest",
+    }
+)
+_CHANGELOG_NAMES = frozenset(("changelog.md", "changelog", "history.md", "news.md", "changes.md"))
+_CHANGELOG_QUERY_WORDS = frozenset(("changelog", "history", "changes"))
+_SECONDARY_KINDS = frozenset(("impl", "extension", "field", "property"))
 
 STOPWORDS = frozenset(
     (  # noqa: SIM905 - a word list reads better as one string
@@ -115,7 +152,7 @@ class _Cand:
     score: float  # higher is better
     source: str
     raw: float = 0.0  # tie-break within equal scores (|bm25|)
-    sym: tuple[str, str, int] | None = None  # (name, kind, line) of a definition hit
+    sym: tuple[str, str, int, int] | None = None  # (name, kind, start_line, end_line) of a def hit
 
 
 @dataclass(slots=True)
@@ -297,6 +334,38 @@ def _bm25(ix: _Index, match: str, n: int, source: str = "bm25") -> list[_Cand]:
     return [_Cand(ix, r["id"], r["path"], 0.0, source, raw=abs(r["s"])) for r in rows]
 
 
+def _is_test_path(path: str) -> bool:
+    parts = path.replace("\\", "/").lower().split("/")
+    if any(seg in _TEST_DIRS for seg in parts[:-1]):
+        return True
+    name = parts[-1]
+    return any(fnmatch.fnmatchcase(name, pat) for pat in _TEST_FILE_PATTERNS)
+
+
+def _query_wants_tests(query: str) -> bool:
+    return bool(_TEST_QUERY_WORDS.intersection(_words(query)))
+
+
+def _is_changelog_path(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in _CHANGELOG_NAMES
+
+
+def _query_wants_changelog(query: str) -> bool:
+    if "release notes" in query.lower():
+        return True
+    return bool(_CHANGELOG_QUERY_WORDS.intersection(_words(query)))
+
+
+def _demote_test_cands(cands: list[_Cand]) -> list[_Cand]:
+    for c in cands:
+        if _is_test_path(c.path):
+            c.score *= TEST_PATH_FACTOR
+            c.raw *= TEST_PATH_FACTOR
+    cands.sort(key=lambda c: (-c.score, -c.raw, c.ix.repo, c.path, c.chunk_id))
+    return cands
+
+
 def _bm25_all(ixs: Sequence[_Index], match: str, n: int) -> list[_Cand]:
     return _merge_bm25([_bm25(ix, match, n) for ix in ixs])
 
@@ -310,19 +379,57 @@ def _chunk_for(ix: _Index, file_id: int, line: int) -> int | None:
     return row[0] if row else None
 
 
-def _sym_cands(ix: _Index, where: str, arg: str, n: int, score: float) -> list[_Cand]:
+def _sym_cands(
+    ix: _Index,
+    where: str,
+    arg: str,
+    n: int,
+    score: float,
+    *,
+    qualifier: str | None = None,
+    demote_tests: bool = False,
+) -> list[_Cand]:
+    limit_sql = " LIMIT ?" if qualifier is None and score <= 1.0 else ""
+    params: tuple[object, ...] = (arg, max(n * 4, 100)) if limit_sql else (arg,)
     rows = ix.db.execute(
-        "SELECT s.name, s.kind, s.start_line, s.chunk_id, s.file_id, f.path FROM symbols s"
-        f" JOIN files f ON f.id = s.file_id WHERE {where} ORDER BY f.path, s.start_line LIMIT ?",
-        (arg, n),
+        "SELECT s.name, s.kind, s.start_line, s.end_line, s.chunk_id, s.file_id,"
+        " f.path, c.symbol, c.text FROM symbols s"
+        " JOIN files f ON f.id = s.file_id"
+        " LEFT JOIN chunks c ON c.id = s.chunk_id"
+        f" WHERE {where}"
+        " ORDER BY CASE WHEN lower(s.kind) IN ('impl', 'extension', 'field', 'property')"
+        " THEN 1 ELSE 0 END, f.path, s.start_line" + limit_sql,
+        params,
     ).fetchall()
     out = []
     for r in rows:
         chunk_id = r["chunk_id"] or _chunk_for(ix, r["file_id"], r["start_line"])
         if chunk_id is None:
             continue
-        sym = (r["name"], r["kind"], r["start_line"])
-        out.append(_Cand(ix, chunk_id, r["path"], score, "def", sym=sym))
+        path = r["path"]
+        if qualifier is not None:
+            sym_text = r["symbol"] or ""
+            body_text = r["text"] or ""
+            if r["chunk_id"] is None:
+                crow = ix.db.execute(
+                    "SELECT symbol, text FROM chunks WHERE id = ?", (chunk_id,)
+                ).fetchone()
+                if crow is not None:
+                    sym_text = crow["symbol"] or ""
+                    body_text = crow["text"] or ""
+            if (
+                qualifier not in path.lower()
+                and qualifier not in sym_text.lower()
+                and qualifier not in body_text.lower()
+            ):
+                continue
+        cand_score = score
+        if r["kind"].lower() in _SECONDARY_KINDS:
+            cand_score *= SECONDARY_KIND_FACTOR
+        if demote_tests and _is_test_path(path):
+            cand_score *= TEST_PATH_FACTOR
+        sym = (r["name"], r["kind"], r["start_line"], r["end_line"])
+        out.append(_Cand(ix, chunk_id, path, cand_score, "def", sym=sym))
     return out
 
 
@@ -330,29 +437,49 @@ def _escape_like(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _def_tiers(name: str, *, prefix: bool) -> list[tuple[float, str, str]]:
-    """(score, SQL condition, argument) from the most to the least exact reading of `name`."""
-    last = [s for s in re.split(r"[.:]+", name) if s][-1:]
-    tiers = [(4.0, "s.name = ?", name), (3.0, "lower(s.name) = lower(?)", name)]
+def _def_tiers(name: str, *, prefix: bool) -> list[tuple[float, str, str, str | None]]:
+    """(score, SQL condition, argument, qualifier) from most to least exact reading of `name`."""
+    segments = [s for s in re.split(r"[.:]+", name) if s]
+    last = segments[-1:]
+    qual = segments[-2].lower() if len(segments) >= 2 else None
+    tiers: list[tuple[float, str, str, str | None]] = [
+        (4.0, "s.name = ?", name, None),
+        (3.0, "lower(s.name) = lower(?)", name, None),
+    ]
     if last and last[0] != name:
-        tiers += [(2.0, "s.name = ?", last[0]), (1.5, "lower(s.name) = lower(?)", last[0])]
+        tiers += [
+            (2.0, "s.name = ?", last[0], qual),
+            (1.5, "lower(s.name) = lower(?)", last[0], qual),
+        ]
     if prefix and last:
-        tiers.append((1.0, "lower(s.name) LIKE lower(?) ESCAPE '\\'", _escape_like(last[0]) + "%"))
+        tiers.append(
+            (1.0, "lower(s.name) LIKE lower(?) ESCAPE '\\'", _escape_like(last[0]) + "%", qual)
+        )
     return tiers
 
 
-def _definitions(ixs: Sequence[_Index], name: str, n: int, *, prefix: bool = False) -> list[_Cand]:
+def _definitions(
+    ixs: Sequence[_Index],
+    name: str,
+    n: int,
+    *,
+    prefix: bool = False,
+    demote_tests: bool = False,
+) -> list[_Cand]:
     """Symbol-table hits, best reading first. Later tiers only run while fewer than `n` found."""
     found: list[_Cand] = []
     seen: set[tuple[str, int]] = set()
-    for score, where, arg in _def_tiers(name, prefix=prefix):
+    for score, where, arg, qual in _def_tiers(name, prefix=prefix):
         for ix in ixs:
-            for c in _sym_cands(ix, where, arg, n, score):
+            for c in _sym_cands(
+                ix, where, arg, n, score, qualifier=qual, demote_tests=demote_tests
+            ):
                 if (ix.slug, c.chunk_id) not in seen:
                     seen.add((ix.slug, c.chunk_id))
                     found.append(c)
         if len(found) >= n:
             break
+    found.sort(key=lambda c: (-c.score, c.ix.repo, c.path, c.chunk_id))
     return found
 
 
@@ -377,8 +504,8 @@ def _trim(lines: list[str], start: int, centre: int) -> tuple[list[str], int]:
 
 def _materialize(c: _Cand, tiers: Sequence[Sequence[str]]) -> Hit | None:
     row = c.ix.db.execute(
-        "SELECT c.start_line, c.end_line, c.kind, c.symbol, c.text, f.lang FROM chunks c"
-        " JOIN files f ON f.id = c.file_id WHERE c.id = ?",
+        "SELECT c.file_id, c.start_line, c.end_line, c.kind, c.symbol, c.text, f.lang"
+        " FROM chunks c JOIN files f ON f.id = c.file_id WHERE c.id = ?",
         (c.chunk_id,),
     ).fetchone()
     if row is None:
@@ -386,8 +513,29 @@ def _materialize(c: _Cand, tiers: Sequence[Sequence[str]]) -> Hit | None:
     lines = row["text"].split("\n")
     start = row["start_line"]
     if c.sym:
-        name, kind, line = c.sym
-        match_line = min(max(line, start), row["end_line"])
+        name, kind, line, sym_end = c.sym
+        if sym_end > row["end_line"] and len(lines) < MAX_PASSAGE_LINES:
+            prev_end = row["end_line"]
+            extra = c.ix.db.execute(
+                "SELECT start_line, end_line, text FROM chunks"
+                " WHERE file_id = ? AND start_line > ? AND start_line <= ?"
+                " ORDER BY start_line",
+                (row["file_id"], prev_end, sym_end),
+            ).fetchall()
+            for nxt in extra:
+                if len(lines) >= MAX_PASSAGE_LINES:
+                    break
+                gap = nxt["start_line"] - prev_end - 1
+                if gap > 0:
+                    lines.extend([""] * gap)
+                nxt_lines = nxt["text"].split("\n")
+                if gap < 0:
+                    nxt_lines = nxt_lines[-gap:]
+                lines.extend(nxt_lines)
+                prev_end = max(prev_end, nxt["end_line"])
+            if len(lines) > MAX_PASSAGE_LINES:
+                lines = lines[:MAX_PASSAGE_LINES]
+        match_line = min(max(line, start), start + len(lines) - 1)
         symbol = name
     else:
         kind = row["kind"]
@@ -419,7 +567,13 @@ def _query_tiers(q: _Query) -> list[list[str]]:
     return [[t.lower() for t in q.terms], [w for t in q.terms for w in _words(t)], q.parts]
 
 
-def _rrf(ranked: Sequence[Sequence[_Cand]], definitions: Sequence[_Cand] = ()) -> list[_Cand]:
+def _rrf(
+    ranked: Sequence[Sequence[_Cand]],
+    definitions: Sequence[_Cand] = (),
+    *,
+    demote_tests: bool = False,
+    demote_changelog: bool = False,
+) -> list[_Cand]:
     """Reciprocal rank fusion over rank lists. A chunk defining a symbol named in the question
     (`definitions`) gets a small fixed bonus, and joins the candidates if no list had it."""
     scores: dict[tuple[str, int], float] = {}
@@ -436,7 +590,12 @@ def _rrf(ranked: Sequence[Sequence[_Cand]], definitions: Sequence[_Cand] = ()) -
             keep[key] = c
     out = []
     for key, c in keep.items():
-        c.score, c.source = scores[key], "hybrid"
+        score = scores[key]
+        if demote_tests and _is_test_path(c.path):
+            score *= TEST_PATH_FACTOR
+        if demote_changelog and _is_changelog_path(c.path):
+            score *= CHANGELOG_FACTOR
+        c.score, c.source = score, "hybrid"
         out.append(c)
     out.sort(key=lambda c: (-c.score, c.ix.repo, c.path, c.chunk_id))
     return out
@@ -510,10 +669,13 @@ class Searcher:
             return SearchResult([], "the query has no searchable terms")
         with open_indexes(self.cfg.data_dir, repo) as ixs:
             n = limit * LEXICAL_OVER_FETCH
-            cands = _definitions(ixs, q.ident, n) if q.ident else []
+            demote_tests = not _query_wants_tests(query)
+            cands = _definitions(ixs, q.ident, n, demote_tests=demote_tests) if q.ident else []
             for op, terms in self._ladder(q):
                 found = _bm25_all(ixs, _fts_match(terms, op), n)
                 if found:
+                    if demote_tests:
+                        _demote_test_cands(found)
                     cands += found
                     break
             hits = _materialize_all(_select(cands, limit), _query_tiers(q))
@@ -537,8 +699,13 @@ class Searcher:
         if not symbol or not re.search(r"\w", symbol):
             return SearchResult([], "the symbol has no searchable characters")
         with open_indexes(self.cfg.data_dir, repo) as ixs:
-            cands = _definitions(ixs, symbol, limit * LEXICAL_OVER_FETCH, prefix=True)
-            cands.sort(key=lambda c: (-c.score, c.ix.repo, c.path))
+            cands = _definitions(
+                ixs,
+                symbol,
+                limit * LEXICAL_OVER_FETCH,
+                prefix=True,
+                demote_tests=not _query_wants_tests(symbol),
+            )
             hits = _materialize_all(_select(cands, limit), [])
             return SearchResult(hits, self._no_index_note(ixs))
 
@@ -632,11 +799,15 @@ class Searcher:
         if not terms:
             return SearchResult([], "the question has no searchable terms")
         n = limit * LEXICAL_OVER_FETCH
+        demote_tests = not _query_wants_tests(question)
+        demote_changelog = not _query_wants_changelog(question)
         with open_indexes(self.cfg.data_dir, repo) as ixs:
             bm25 = _bm25_all(ixs, _fts_match(terms, "OR"), n)
+            if demote_tests:
+                _demote_test_cands(bm25)
             defs: list[_Cand] = []
             for ident in _question_idents(question):
-                defs += _definitions(ixs, ident, 5, prefix=False)[:5]
+                defs += _definitions(ixs, ident, 5, prefix=False, demote_tests=demote_tests)[:5]
             tiers = [terms]
             try:
                 model, vec = self._embed_query(question)
@@ -647,7 +818,12 @@ class Searcher:
                 note = f"embedder unavailable ({e}); keyword results only"
                 return SearchResult(hits, note, degraded=True)
             vecs, skipped = self._vec_cands(ixs, vec, model, n)
-            fused = _rrf([bm25, vecs], defs)
+            fused = _rrf(
+                [bm25, vecs],
+                defs,
+                demote_tests=demote_tests,
+                demote_changelog=demote_changelog,
+            )
             hits = _materialize_all(_select(fused, limit), tiers)
             return SearchResult(hits, self._skipped_note(skipped) or self._no_index_note(ixs))
 
