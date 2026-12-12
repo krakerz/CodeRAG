@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
+### Added
+- `coderag embed-server` unloads the embedding model after 5 minutes idle by default (`embed.server.sleep_idle_seconds`, `0` to disable) and reloads it on demand
+- `install.sh` and `coderag update` refresh systemd user units and run `systemctl --user daemon-reload` automatically
+
 ## [0.3.0] - 2026-12-12
 
 ### Added

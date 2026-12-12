@@ -44,13 +44,12 @@ cd coderag-<version>-linux-x86_64
 ./install.sh
 ```
 
-No Python or uv needed. `install.sh` puts the program in `~/.local/opt/coderag`, links it as `~/.local/bin/coderag` (make sure that is on your `PATH`) and copies the systemd user units to `~/.config/systemd/user/` without enabling them. Then:
+No Python or uv needed. `install.sh` puts the program in `~/.local/opt/coderag`, links it as `~/.local/bin/coderag` (make sure that is on your `PATH`), copies the systemd user units to `~/.config/systemd/user/`, and runs `systemctl --user daemon-reload` (without enabling the units). Then:
 
 ```sh
 coderag llama-install                      # llama-server, the embedder
 coderag embed-server --download-only       # the embedding model
 cp contrib/config.example.toml ~/.config/coderag/config.toml   # optional
-systemctl --user daemon-reload
 systemctl --user enable --now coderag-embed.service coderag-watch.service
 claude mcp add coderag -- coderag mcp
 ```
@@ -58,7 +57,7 @@ claude mcp add coderag -- coderag mcp
 Uninstall with `./install.sh --uninstall` (indexes in `~/.local/share/coderag` and the config stay). With `uv` instead: `uv tool install .` from a checkout gives the same `~/.local/bin/coderag`, and the same units work.
 
 ## Updating
-`coderag update` installs the latest published release (`--check` only reports: exit 0 up to date, 1 update available, 2 error; `--yes` skips the question). It verifies the SHA-256, swaps the install atomically (the old one is restored on any failure) and restarts `coderag-embed`/`coderag-watch` if they are running. Copies installed with `uv tool` or run from a checkout print the right upgrade command instead (`uv tool upgrade coderag` / `git pull`). It does not refresh the systemd units; re-run `install.sh` from the new tarball for that.
+`coderag update` installs the latest published release (`--check` only reports: exit 0 up to date, 1 update available, 2 error; `--yes` skips the question). It verifies the SHA-256, swaps the install atomically (the old one is restored on any failure), refreshes the systemd user units, runs `systemctl --user daemon-reload`, and restarts `coderag-embed`/`coderag-watch` if they are running. Copies installed with `uv tool` or run from a checkout print the right upgrade command instead (`uv tool upgrade coderag` / `git pull`).
 
 ## Building from source
 ```sh
@@ -97,7 +96,7 @@ If `llama-server` isn't on `PATH` or in the default location, set it in the conf
 binary = "~/path/to/llama.cpp/bin/llama-server"
 ```
 
-To run it as a service, copy `contrib/coderag-embed.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-embed.service` (`coderag` must be on the service's `PATH`).
+To run it as a service, copy `contrib/coderag-embed.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-embed.service` (`coderag` must be on the service's `PATH`). By default `llama-server` unloads the model after 5 minutes idle (`embed.server.sleep_idle_seconds = 300`; set `0` to keep it loaded) and reloads it automatically on the next embed request.
 
 ### Embedder backends and fallback
 

@@ -29,8 +29,14 @@ def test_build_argv_defaults(tmp_path):
     assert argv == [
         str(tmp_path / "llama-server"), "-m", str(tmp_path / "m.gguf"), "--embedding",
         "--pooling", "mean", "-ngl", "99", "-b", "2048", "-ub", "2048", "--parallel", "4",
-        "-c", "8192", "--host", "127.0.0.1", "--port", "8080",
+        "-c", "8192", "--host", "127.0.0.1", "--port", "8080", "--sleep-idle-seconds", "300",
     ]  # fmt: skip
+
+
+def test_build_argv_sleep_disabled(tmp_path):
+    sv = EmbedServerConfig(sleep_idle_seconds=0)
+    argv = build_argv(tmp_path / "llama-server", tmp_path / "m.gguf", sv, 8080)
+    assert "--sleep-idle-seconds" not in argv
 
 
 def test_build_argv_extra_args(tmp_path):
