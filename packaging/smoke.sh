@@ -68,7 +68,9 @@ grep -q "demo: 3 files" <<<"$out" || fail "index summary"
 step "status (symbols come from tree-sitter, so a missing grammar shows here)"
 out=$("$bin" status)
 grep -q "demo" <<<"$out" || fail "status after index"
-syms=$(sed -n 's/.*symbols \([0-9]*\).*/\1/p' <<<"$out" | head -1)
+plain_out=$("$bin" status --plain)
+grep -q "demo" <<<"$plain_out" || fail "status --plain after index"
+syms=$(sed -n 's/.*symbols \([0-9]*\).*/\1/p' <<<"$plain_out" | head -1)
 [ "${syms:-0}" -ge 4 ] || fail "expected >= 4 symbols, got '${syms:-}'"
 
 step "search"

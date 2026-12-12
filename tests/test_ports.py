@@ -124,13 +124,19 @@ def test_status_shows_port(tmp_path, monkeypatch, capsys):
     )
     monkeypatch.setenv("CODERAG_CONFIG", str(c))
     main(["status"])
+    assert "not chosen yet" in capsys.readouterr().out
+    main(["status", "--plain"])
     assert "embed server port: not chosen yet" in capsys.readouterr().out
     assert not (tmp_path / "d").exists()
     write_port(tmp_path / "d", 45678)
     main(["status"])
     out = capsys.readouterr().out
-    assert "embed server port: 45678" in out
+    assert "45678" in out
     assert "http://127.0.0.1:45678/v1" in out
+    main(["status", "--plain"])
+    plain_out = capsys.readouterr().out
+    assert "embed server port: 45678" in plain_out
+    assert "http://127.0.0.1:45678/v1" in plain_out
 
 
 def test_print_cmd_does_not_choose_a_port(tmp_path, monkeypatch, capsys):

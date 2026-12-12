@@ -9,13 +9,21 @@ def test_stub_commands_exit_2(capsys):
 
 
 def test_status_lists_indexes(tmp_path, monkeypatch, capsys):
+    import json
+
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'data_dir = "{tmp_path / "d"}"\n')
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))
     with open_store("demo", tmp_path / "d"):
         pass
     assert main(["status"]) == 0
+    tui_out = capsys.readouterr().out
+    assert "CodeRAG" in tui_out and "demo" in tui_out
+    assert main(["status", "--plain"]) == 0
     assert "demo.sqlite" in capsys.readouterr().out
+    assert main(["status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["repos"][0]["filename"] == "demo.sqlite"
 
 
 def test_embed_server_print_cmd(tmp_path, monkeypatch, capsys):
@@ -49,13 +57,23 @@ def _cli_cfg(tmp_path, monkeypatch):
 
 
 def test_index_and_status(tmp_path, monkeypatch, capsys):
+    import json
+
     data = _cli_cfg(tmp_path, monkeypatch)
     assert main(["index", "app", "--no-embed"]) == 0
     assert "app: 1 files" in capsys.readouterr().out
     assert (data / "app.sqlite").exists()
     assert main(["status"]) == 0
-    out = capsys.readouterr().out
-    assert "files 1" in out and "pending 1" in out and "unreachable" in out
+    tui_out = capsys.readouterr().out
+    assert "Indexes (1)" in tui_out and "app" in tui_out and "unreachable" in tui_out
+    assert main(["status", "--plain"]) == 0
+    plain_out = capsys.readouterr().out
+    assert "files 1" in plain_out and "pending 1" in plain_out and "unreachable" in plain_out
+    assert main(["status", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["totals"]["files"] == 1
+    assert payload["totals"]["pending"] == 1
+    assert payload["backends"][0]["state"].startswith("unreachable")
 
 
 def test_index_refuses_excluded_repo(tmp_path, monkeypatch, capsys):
