@@ -58,7 +58,7 @@ claude mcp add coderag -- coderag mcp
 Uninstall with `./install.sh --uninstall` (indexes in `~/.local/share/coderag` and the config stay). With `uv` instead: `uv tool install .` from a checkout gives the same `~/.local/bin/coderag`, and the same units work.
 
 ## Updating
-`coderag update` installs the latest published release (`--check` only reports: exit 0 up to date, 1 update available, 2 error; `--yes` skips the question). It verifies the SHA-256, swaps the install atomically (the old one is restored on any failure) and restarts `coderag-embed`/`coderag-watch` if they are running. The repository is private, so it needs a token in `GITHUB_TOKEN` or `GH_TOKEN`, or a logged-in `gh`. Copies installed with `uv tool` or run from a checkout print the right upgrade command instead (`uv tool upgrade coderag` / `git pull`). It does not refresh the systemd units; re-run `install.sh` from the new tarball for that.
+`coderag update` installs the latest published release (`--check` only reports: exit 0 up to date, 1 update available, 2 error; `--yes` skips the question). It verifies the SHA-256, swaps the install atomically (the old one is restored on any failure) and restarts `coderag-embed`/`coderag-watch` if they are running. Copies installed with `uv tool` or run from a checkout print the right upgrade command instead (`uv tool upgrade coderag` / `git pull`). It does not refresh the systemd units; re-run `install.sh` from the new tarball for that.
 
 ## Building from source
 ```sh
