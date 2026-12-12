@@ -4,9 +4,10 @@ import argparse
 import dataclasses
 import json
 import logging
+import shutil
 import sys
 from collections.abc import Sequence
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from pathlib import Path
 
 from coderag import llama_install
@@ -21,44 +22,31 @@ from coderag.indexer import (
     discover_repos,
     index_repo,
 )
-from coderag.search import Searcher, SearchError, format_result, server_states
-from coderag.store import StoreError, list_index_files, read_index_meta
+from coderag.search import Searcher, SearchError, format_result
+from coderag.status_ui import (
+    SORT_FIELDS,
+    collect_status_report,
+    render_status_json,
+    render_status_plain,
+    render_status_tui,
+    should_color,
+)
+from coderag.store import StoreError
 from coderag.version import __version__
 
 NOT_IMPLEMENTED = ("bench",)
 
 
-def _server_status(cfg: Config) -> list[str]:
-    return [f"embed server {url}: {state}" for url, state in server_states(cfg)]
-
-
-def _size(path: Path) -> int:
-    total = 0
-    for suffix in ("", "-wal"):
-        with suppress(OSError):
-            total += Path(str(path) + suffix).stat().st_size
-    return total
-
-
-def _status() -> int:
+def _status(args: argparse.Namespace) -> int:
     cfg = load_config()
-    print(f"data dir: {cfg.data_dir}")
-    files = list_index_files(cfg.data_dir) if cfg.data_dir.is_dir() else []
-    if not files:
-        print("no indexes")
-    for f in files:
-        m = read_index_meta(f.path)
-        model = f"{m['embed_model']}/{m['embed_dim']}" if "embed_dim" in m else "-"
-        print(
-            f"{f.path.stem}\t{f.path.name}\tfiles {m.get('files', '-')}"
-            f"\tchunks {m.get('chunks', '-')}\tsymbols {m.get('symbols', '-')}"
-            f"\tvectors {m.get('vectors', '-')}\tpending {m.get('pending', '-')}"
-            f"\tmodel {model}\tindexed {m.get('last_indexed_at', '-')}"
-            f"\t{_size(f.path)} bytes\tschema v{f.schema_version or '?'}"
-        )
-    print(f"embed server port: {cfg.embed.server_port(cfg.data_dir) or 'not chosen yet'}")
-    for line in _server_status(cfg):
-        print(line)
+    report = collect_status_report(cfg, version=__version__, sort_by=args.sort)
+    if args.plain:
+        print(render_status_plain(report))
+    elif args.json:
+        print(render_status_json(report))
+    else:
+        width = shutil.get_terminal_size((100, 24)).columns
+        print(render_status_tui(report, color=should_color(args.color), width=width))
     return 0
 
 
@@ -242,7 +230,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     mi.add_argument("--print", action="store_true", help="show the config, write nothing")
     mi.add_argument("--scope", choices=("user", "project"), default="user")
     sub.add_parser("watch", help="keep all indexes current (inotify)")
-    sub.add_parser("status", help="show every index and whether the embed server answers")
+    st = sub.add_parser("status", help="show every index and whether the embed server answers")
+    st_mode = st.add_mutually_exclusive_group()
+    st_mode.add_argument("--plain", action="store_true", help="legacy tab-separated output")
+    st_mode.add_argument("--json", action="store_true", help="print status as JSON")
+    st_clr = st.add_mutually_exclusive_group()
+    st_clr.add_argument(
+        "--color", dest="color", action="store_true", default=None, help="force ANSI colors"
+    )
+    st_clr.add_argument(
+        "--no-color", dest="color", action="store_false", help="disable ANSI colors"
+    )
+    st.add_argument(
+        "--sort",
+        choices=SORT_FIELDS,
+        default="name",
+        help="sort indexes by field (default: name)",
+    )
     es = sub.add_parser("embed-server", help="run llama-server as the embedder")
     es.add_argument("--download-only", action="store_true", help="fetch the model and exit")
     es.add_argument("--print-cmd", action="store_true", help="print the command and exit")
@@ -271,7 +275,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _search(args)
         if args.command == "mcp":
             return _mcp()
-        return _status()
+        return _status(args)
     except (ConfigError, IndexerError, StoreError) as e:
         print(f"coderag: {e}", file=sys.stderr)
         return 1

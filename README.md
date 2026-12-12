@@ -118,6 +118,31 @@ If the embed server is unreachable, `index` finishes the keyword index, records 
 
 Keep everything current: `coderag watch` (needs the embedder for new vectors, not for keyword data). As a service, copy `contrib/coderag-watch.service` to `~/.config/systemd/user/` and run `systemctl --user enable --now coderag-watch.service`; it starts after `coderag-embed.service`.
 
+### Ignoring projects and files
+
+CodeRAG skips files matched by any of:
+
+- `~/Projects/.coderagignore` (path configurable via `ignore_file` in `config.toml`), using standard `.gitignore` syntax relative to `projects_root`.
+- Each repo's `.gitignore` files (root and nested) and `.git/info/exclude`.
+- Built-in rules: common build/cache directories (`.git`, `node_modules`, `target`, `build`, `dist`, `.venv`, `__pycache__`, `.gradle`, `.next`, etc.), secrets and lock files (`.env*`, `*.key`, `*.pem`, `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `go.sum`), symlinks, binary files, and files over `max_file_bytes` (default 1 MB).
+
+Example `~/Projects/.coderagignore`:
+
+```gitignore
+# Exclude whole repos from `index --all`, `index <repo>`, and `watch`
+private-repo/
+scratch-project/
+
+# Exclude a subfolder inside one repo
+MyRepo/generated/
+
+# Exclude matching files or folders across every repo
+*.min.js
+**/fixtures/
+```
+
+`coderag watch` picks up edits to `.coderagignore` automatically and rescans active repos, removing newly ignored files from their indexes. Excluding a repo that was already indexed stops future indexing, but leaves its existing `<data_dir>/<repo>.sqlite` file on disk; delete that `.sqlite` file to remove it from search results.
+
 Search (all indexes, or one with `--repo`; the default mode is `lexical`):
 
 ```sh

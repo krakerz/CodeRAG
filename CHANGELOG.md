@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-12
+
+### Added
+- `coderag status` renders a formatted terminal dashboard with a summary card, embedding progress bar, backend status indicators, and an aligned per-repo table (`--plain`, `--json`, `--sort`, `--color`/`--no-color`)
+
 ## [0.2.0] - 2026-12-11
 
 ### Added
