@@ -36,6 +36,8 @@ class EmbedServerConfig:
     ctx_size: int = 8192
     batch: int = 2048
     parallel: int = 4
+    # Unload the model after N idle seconds (0 disables sleeping).
+    sleep_idle_seconds: int = 300
     extra_args: list[str] = field(default_factory=list)
 
 
@@ -191,6 +193,9 @@ def parse_config(raw: dict[str, Any]) -> Config:
     sv.ctx_size = _int(server_raw, "ctx_size", sv.ctx_size, p)
     sv.batch = _int(server_raw, "batch", sv.batch, p)
     sv.parallel = _int(server_raw, "parallel", sv.parallel, p)
+    sv.sleep_idle_seconds = _int(
+        server_raw, "sleep_idle_seconds", sv.sleep_idle_seconds, p, min_val=0
+    )
     extra = server_raw.pop("extra_args", sv.extra_args)
     if not isinstance(extra, list) or not all(isinstance(a, str) for a in extra):
         raise ConfigError("config key 'embed.server.extra_args' must be a list of strings")
@@ -236,10 +241,11 @@ def _str(
     return v
 
 
-def _int(t: dict[str, Any], key: str, default: int, prefix: str = "") -> int:
+def _int(t: dict[str, Any], key: str, default: int, prefix: str = "", *, min_val: int = 1) -> int:
     v = t.pop(key, default)
-    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
-        raise ConfigError(f"config key '{prefix}{key}' must be a positive integer")
+    if isinstance(v, bool) or not isinstance(v, int) or v < min_val:
+        kind = "non-negative" if min_val == 0 else "positive"
+        raise ConfigError(f"config key '{prefix}{key}' must be a {kind} integer")
     return v
 
 

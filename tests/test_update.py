@@ -247,14 +247,32 @@ def test_restart_only_active_units(monkeypatch):
 
     def fake(*args):
         calls.append(args)
-        rc = 0 if args[-1] == "coderag-watch.service" or args[0] == "restart" else 3
+        rc = (
+            0
+            if args[0] in ("daemon-reload", "restart") or args[-1] == "coderag-watch.service"
+            else 3
+        )
         return update.subprocess.CompletedProcess(args, rc, "", "")
 
     monkeypatch.setattr(update.shutil, "which", lambda name: "/usr/bin/systemctl")
     monkeypatch.setattr(update, "systemctl", fake)
     assert update.restart_services() == ["coderag-watch.service"]
+    assert calls[0] == ("daemon-reload",)
     assert ("restart", "coderag-watch.service") in calls
     assert ("restart", "coderag-embed.service") not in calls
+
+
+def test_refresh_units_copies_service_files(tmp_path):
+    contrib = tmp_path / "contrib"
+    contrib.mkdir()
+    (contrib / "coderag-embed.service").write_text("[Unit]\nDescription=embed\n")
+    (contrib / "coderag-watch.service").write_text("[Unit]\nDescription=watch\n")
+    (contrib / "unrelated.txt").write_text("ignore")
+    dest = tmp_path / "systemd" / "user"
+    copied = update.refresh_units(contrib, dest)
+    assert copied == ["coderag-embed.service", "coderag-watch.service"]
+    assert (dest / "coderag-embed.service").read_text() == "[Unit]\nDescription=embed\n"
+    assert not (dest / "unrelated.txt").exists()
 
 
 def run_cli(monkeypatch, client, *argv, kind="archive", root=None, version="0.1.0"):

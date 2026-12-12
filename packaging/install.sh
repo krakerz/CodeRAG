@@ -13,6 +13,11 @@ unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 units="coderag-embed.service coderag-watch.service"
 
 die() { echo "install.sh: $*" >&2; exit 1; }
+reload_systemd() {
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+    fi
+}
 
 case "${1:-}" in
     "") ;;
@@ -32,10 +37,10 @@ if [ "${mode:-}" = uninstall ]; then
         rm -f "$link"
     fi
     for u in $units; do rm -f "$unit_dir/$u"; done
+    reload_systemd
     rm -rf "$opt" "$opt.old"
     echo "Removed $opt, the $link symlink and the service units."
     echo "Indexes and config stay (~/.local/share/coderag, ~/.config/coderag); delete them by hand."
-    echo "Then: systemctl --user daemon-reload"
     exit 0
 fi
 
@@ -72,6 +77,7 @@ if [ -d "$here/contrib" ]; then
     for u in $units; do
         [ -f "$here/contrib/$u" ] && cp -f "$here/contrib/$u" "$unit_dir/$u"
     done
+    reload_systemd
 fi
 
 echo "Installed $("$opt/coderag" --version) to $opt"
@@ -85,7 +91,6 @@ Next steps:
   coderag llama-install        # fetch llama.cpp's llama-server (the embedder)
   coderag embed-server --download-only   # fetch the embedding model
   cp "$here/contrib/config.example.toml" ~/.config/coderag/config.toml   # optional; edit as needed
-  systemctl --user daemon-reload
   systemctl --user enable --now coderag-embed.service coderag-watch.service
   coderag mcp-install --list   # then: coderag mcp-install <client>
                                # (claude-code, codex, opencode, gemini-cli, agy, cursor, vscode, claude-desktop)

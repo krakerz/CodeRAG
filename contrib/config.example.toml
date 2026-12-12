@@ -70,4 +70,6 @@ ctx_size = 8192
 # Used for both -b and -ub.
 batch = 2048
 parallel = 4
+# Unload the model after N idle seconds and reload on the next embed request (0 disables).
+sleep_idle_seconds = 300
 extra_args = []

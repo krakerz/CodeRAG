@@ -261,6 +261,30 @@ def swap_install(new: Path, root: Path) -> Path | None:
     return old if had_old else None
 
 
+def unit_dir() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser()
+    return base / "systemd" / "user"
+
+
+def refresh_units(contrib: Path, dest: Path | None = None) -> list[str]:
+    """Copy shipped systemd user units from `contrib` into `dest`; returns copied unit names."""
+    if not contrib.is_dir() or contrib.is_symlink():
+        return []
+    target = dest or unit_dir()
+    copied: list[str] = []
+    for unit in SERVICES:
+        src = contrib / unit
+        if not src.is_file() or src.is_symlink():
+            continue
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target / unit)
+            copied.append(unit)
+        except OSError as e:
+            print(f"coderag update: couldn't refresh {unit}: {e}", file=sys.stderr)
+    return copied
+
+
 def systemctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["systemctl", "--user", *args], capture_output=True, text=True, timeout=60, check=False
@@ -268,9 +292,13 @@ def systemctl(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def restart_services() -> list[str]:
-    """Restart the units that are running; stopped or missing ones stay as they are."""
+    """Reload systemd user units and restart the ones that are running."""
     if not shutil.which("systemctl"):
         return []
+    try:
+        systemctl("daemon-reload")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"coderag update: couldn't reload systemd units: {e}", file=sys.stderr)
     restarted = []
     for unit in SERVICES:
         try:
@@ -329,6 +357,7 @@ def apply_update(
             old = swap_install(onedir, root)
         except OSError as e:
             raise UpdateError(f"couldn't replace {root} (rolled back): {e}") from e
+        refresh_units(onedir.parent / "contrib")
         restarted = restart_services()
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -57,6 +57,9 @@ def lib_env(
 
 
 def build_argv(binary: Path, model: Path, sv: EmbedServerConfig, port: int | str) -> list[str]:
+    sleep = (
+        ["--sleep-idle-seconds", str(sv.sleep_idle_seconds)] if sv.sleep_idle_seconds > 0 else []
+    )
     return [
         str(binary),
         "-m", str(model),
@@ -69,6 +72,7 @@ def build_argv(binary: Path, model: Path, sv: EmbedServerConfig, port: int | str
         "-c", str(sv.ctx_size),
         "--host", sv.host,
         "--port", str(port),
+        *sleep,
         *sv.extra_args,
     ]  # fmt: skip
 

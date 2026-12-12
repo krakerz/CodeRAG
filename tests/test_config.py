@@ -186,3 +186,16 @@ def test_backend_key_from_its_own_env_file(tmp_path, monkeypatch):
     a, b = cfg.resolved_backends(tmp_path)
     assert backend_api_key(cfg, a) == "secret"
     assert backend_api_key(cfg, b) is None
+
+
+def test_sleep_idle_seconds(tmp_path):
+    assert load_config(tmp_path / "nope.toml").embed.server.sleep_idle_seconds == 300
+    p = tmp_path / "c.toml"
+    p.write_text("[embed.server]\nsleep_idle_seconds = 0\n")
+    assert load_config(p).embed.server.sleep_idle_seconds == 0
+    p.write_text("[embed.server]\nsleep_idle_seconds = 60\n")
+    assert load_config(p).embed.server.sleep_idle_seconds == 60
+    for bad in ("-1", "false", '"300"'):
+        p.write_text(f"[embed.server]\nsleep_idle_seconds = {bad}\n")
+        with pytest.raises(ConfigError, match="embed.server.sleep_idle_seconds"):
+            load_config(p)
