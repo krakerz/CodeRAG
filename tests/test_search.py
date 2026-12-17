@@ -233,6 +233,15 @@ def test_def_match_line_is_the_symbol_line(searcher):
     )
 
 
+def test_definition_found_among_many_namesakes(cfg, server):
+    files = {f"namesake_{i:03d}.py": f"def run():\n    return {i}\n" for i in range(300)}
+    files["target.py"] = "def unique_target_symbol():\n    return 'target'\n"
+    build(cfg, "ManyNamesakes", files)
+    with Searcher(cfg) as s:
+        r = s.find_definition("unique_target_symbol", repo="ManyNamesakes")
+    assert [h.symbol for h in r.hits] == ["unique_target_symbol"]
+
+
 def test_trim_centres_on_the_match():
     lines = [f"l{i}" for i in range(100)]
     shown, start = search._trim(lines, 10, 60)

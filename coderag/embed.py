@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import threading
@@ -227,8 +228,9 @@ class Embedder:
     def _embed_shrinking(self, text: str) -> list[float]:
         """A single text the server rejects: truncate (halving past max_chars) until it fits."""
         limit = min(len(text), self.cfg.max_chars)
-        if text not in self._warned:
-            self._warned.add(text)
+        key = hashlib.sha256(text.encode()).hexdigest()
+        if key not in self._warned:
+            self._warned.add(key)
             log.warning("embed input too large (%d chars); truncating to %d", len(text), limit)
         while True:
             if len(text) > limit:

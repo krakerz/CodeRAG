@@ -217,8 +217,10 @@ def test_too_large_warns_once_per_text(caplog):
     emb = make(Server(handler), document_prefix="", max_chars=5)
     with caplog.at_level("WARNING", logger="coderag.embed"):
         emb.embed(["x" * 50])
+        emb.embed(["y" * 50])
         emb.embed(["x" * 50])
-    assert len([r for r in caplog.records if "too large" in r.message]) == 1
+    warns = [r for r in caplog.records if "too large" in r.message]
+    assert len(warns) == 2  # each distinct text warns once; the repeated text adds nothing
 
 
 def test_auth_header(monkeypatch):

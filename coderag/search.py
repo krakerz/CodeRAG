@@ -389,8 +389,14 @@ def _sym_cands(
     qualifier: str | None = None,
     demote_tests: bool = False,
 ) -> list[_Cand]:
-    limit_sql = " LIMIT ?" if qualifier is None and score <= 1.0 else ""
-    params: tuple[object, ...] = (arg, max(n * 4, 100)) if limit_sql else (arg,)
+    if qualifier is None and score <= 1.0:
+        limit_sql = " LIMIT ?"
+        params = (arg, max(n * 4, 100))
+    else:
+        # Qualified and exact-match tiers (score > 1.0) used to fetch every matching row:
+        # cap them too, keeping the already-ordered-most-relevant-first rows.
+        limit_sql = " LIMIT ?"
+        params = (arg, max(n * 8, 200))
     rows = ix.db.execute(
         "SELECT s.name, s.kind, s.start_line, s.end_line, s.chunk_id, s.file_id,"
         " f.path, c.symbol, c.text FROM symbols s"

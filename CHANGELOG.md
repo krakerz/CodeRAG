@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-17
+
+### Fixed
+- The embedder no longer keeps every too-large input text in memory to dedupe its warning (constant memory per distinct text in the long-running watcher)
+- Cached-vector lookups during embedding run as batched queries instead of one per text
+- Definition search caps how many same-named symbols a tier fetches, so common names no longer scan and materialize every match
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

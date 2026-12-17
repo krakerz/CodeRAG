@@ -141,9 +141,9 @@ def test_mixed_dims_in_one_batch_rejected(st):
 
 
 def test_embed_cache_hit_and_miss(st):
-    st.put_cached_vectors("m1", {"hello": [0.5, 0.25]})
-    got = st.get_cached_vectors("m1", ["hello", "world", "hello"])
-    assert got == {"hello": [0.5, 0.25]}
+    st.put_cached_vectors("m1", {"hello": [0.5, 0.25], "world": [1.0, 2.0]})
+    got = st.get_cached_vectors("m1", ["hello", "world", "hello", "missing"])
+    assert got == {"hello": [0.5, 0.25], "world": [1.0, 2.0]}
     assert st.get_cached_vectors("m2", ["hello"]) == {}
 
 
