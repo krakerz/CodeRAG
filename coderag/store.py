@@ -274,14 +274,29 @@ class Store:
         )
 
     def get_cached_vectors(self, model: str, texts: Iterable[str]) -> dict[str, list[float]]:
-        """Cached vectors for the texts that have one; misses are absent from the result."""
+        """Cached vectors for the texts that have one; misses are absent from the result.
+
+        One query per batch of keys instead of one per text, so a long mostly-cached
+        text list isn't N+1'd. Keys are batched at 500 to stay well inside sqlite's
+        999-parameter limit.
+        """
         out: dict[str, list[float]] = {}
+        keys: list[str] = []
+        key_to_text: dict[str, str] = {}
         for t in dict.fromkeys(texts):
-            row = self.db.execute(
-                "SELECT vector FROM embed_cache WHERE key = ?", (cache_key(model, t),)
-            ).fetchone()
-            if row:
-                out[t] = _unpack(row[0])
+            k = cache_key(model, t)
+            if k not in key_to_text:
+                key_to_text[k] = t
+                keys.append(k)
+        for i in range(0, len(keys), 500):
+            chunk = keys[i : i + 500]
+            placeholders = ", ".join("?" * len(chunk))
+            rows = self.db.execute(
+                f"SELECT key, vector FROM embed_cache WHERE key IN ({placeholders})",
+                tuple(chunk),
+            ).fetchall()
+            for row in rows:
+                out[key_to_text[row[0]]] = _unpack(row[1])
         return out
 
     def ensure_vectors(self, model: str, dim: int) -> None:
