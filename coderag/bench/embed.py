@@ -1,17 +1,15 @@
-# /// script
-# requires-python = ">=3.12"
-# dependencies = ["httpx"]
-# ///
 """Embedder throughput benchmark for any OpenAI-compatible /v1/embeddings backend.
 
 Build the shared sample once (identical input for every backend):
-  uv run bench/embed_bench.py --build-sample ~/Projects/RepoA ~/Projects/RepoB
+  coderag bench embed --build-sample ~/Projects/RepoA ~/Projects/RepoB
 
 Run a backend (key from an env var, or from a dotenv file; never printed):
-  uv run bench/embed_bench.py --label lmstudio-nomic15 \
+  coderag bench embed --label lmstudio-nomic15 \
       --base-url http://127.0.0.1:1234/v1 --model text-embedding-nomic-embed-text-v1.5 \
       --env-file ~/.config/secrets/llm.env --key-env LLM_API_KEY
 """
+
+from __future__ import annotations
 
 import argparse
 import contextlib
@@ -21,6 +19,7 @@ import json
 import math
 import os
 import random
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -80,7 +79,7 @@ def load_key(key_env: str, env_file: str | None) -> str | None:
             name, sep, value = line.partition("=")
             if sep and name.strip() == key_env:
                 return value.strip().strip("'\"")
-        raise SystemExit(f"{key_env} not found in {env_file}")
+        raise ValueError(f"{key_env} not found in {env_file}")
     return os.environ.get(key_env)
 
 
@@ -284,71 +283,89 @@ def summary_table(res: dict) -> str:
     return "\n".join(rows)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("repos", nargs="*", help="repo dirs to sample (with --build-sample)")
-    ap.add_argument("--build-sample", action="store_true", help="(re)build the sample and exit")
-    ap.add_argument("--sample-file", default="bench/results/sample.jsonl")
-    ap.add_argument("--sample-size", type=int, default=2000)
-    ap.add_argument("--chunk-chars", type=int, default=1500)
-    ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--base-url", default="http://127.0.0.1:1234/v1")
-    ap.add_argument("--model")
-    ap.add_argument("--label", help="backend label for the output file name")
-    ap.add_argument(
+def add_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
+    p = subparsers.add_parser(
+        "embed",
+        help="embedder throughput benchmark",
+        description=__doc__,
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    p.add_argument("repos", nargs="*", help="repo dirs to sample (with --build-sample)")
+    p.add_argument("--build-sample", action="store_true", help="(re)build the sample and exit")
+    p.add_argument("--sample-file", default="bench/results/sample.jsonl")
+    p.add_argument("--sample-size", type=int, default=2000)
+    p.add_argument("--chunk-chars", type=int, default=1500)
+    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--base-url", default="http://127.0.0.1:1234/v1")
+    p.add_argument("--model")
+    p.add_argument("--label", help="backend label for the output file name")
+    p.add_argument(
         "--key-env",
         default="CODERAG_EMBED_API_KEY",
         help="env var (or dotenv name) holding the key",
     )
-    ap.add_argument(
+    p.add_argument(
         "--env-file", help="dotenv file to read --key-env from, e.g. ~/.config/secrets/llm.env"
     )
-    ap.add_argument(
+    p.add_argument(
         "--prefix", default="", help='text prepended to every input, e.g. "search_document: "'
     )
-    ap.add_argument("--batches", default="1,16,64,256")
-    ap.add_argument("--concurrency", default="1,4")
-    ap.add_argument("--max-seconds", type=float, default=45, help="time cap per config")
-    ap.add_argument("--timeout", type=float, default=120, help="per-request timeout")
-    ap.add_argument("--out-dir", default="bench/results")
-    a = ap.parse_args()
+    p.add_argument("--batches", default="1,16,64,256")
+    p.add_argument("--concurrency", default="1,4")
+    p.add_argument("--max-seconds", type=float, default=45, help="time cap per config")
+    p.add_argument("--timeout", type=float, default=120, help="per-request timeout")
+    p.add_argument("--out-dir", default="bench/results")
+    return p
 
-    sample_path = Path(a.sample_file)
-    if a.build_sample:
-        if not a.repos:
-            ap.error("--build-sample needs repo dirs")
-        build_sample(a.repos, a.sample_size, a.chunk_chars, a.seed, sample_path)
-        return
-    if not a.model or not a.label:
-        ap.error("--model and --label are required")
+
+def run(args: argparse.Namespace) -> int:
+    sample_path = Path(args.sample_file)
+    if args.build_sample:
+        if not args.repos:
+            print("coderag bench embed: --build-sample needs repo dirs", file=sys.stderr)
+            return 2
+        build_sample(args.repos, args.sample_size, args.chunk_chars, args.seed, sample_path)
+        return 0
+    if not args.model or not args.label:
+        print("coderag bench embed: --model and --label are required", file=sys.stderr)
+        return 2
     if not sample_path.exists():
-        raise SystemExit(f"{sample_path} missing: run with --build-sample first")
+        print(
+            f"coderag bench embed: {sample_path} missing: run with --build-sample first",
+            file=sys.stderr,
+        )
+        return 1
     texts = [json.loads(line)["text"] for line in sample_path.read_text().splitlines()]
 
-    client = Client(a.base_url, a.model, load_key(a.key_env, a.env_file), a.timeout, a.prefix)
-    host = urlparse(a.base_url).hostname
+    try:
+        key = load_key(args.key_env, args.env_file)
+    except ValueError as e:
+        print(f"coderag bench embed: {e}", file=sys.stderr)
+        return 1
+    client = Client(args.base_url, args.model, key, args.timeout, args.prefix)
+    host = urlparse(args.base_url).hostname
     local = host in {"127.0.0.1", "localhost", "::1"}
 
     res = {
-        "label": a.label, "model": a.model, "base_url": a.base_url, "local": local,
-        "date": dt.datetime.now().isoformat(timespec="seconds"), "prefix": a.prefix,
+        "label": args.label, "model": args.model, "base_url": args.base_url, "local": local,
+        "date": dt.datetime.now().isoformat(timespec="seconds"), "prefix": args.prefix,
         "sample_size": len(texts), "avg_chars": round(sum(map(len, texts)) / len(texts)),
-        "max_seconds_per_config": a.max_seconds, "sanity": sanity(client), "configs": [],
+        "max_seconds_per_config": args.max_seconds, "sanity": sanity(client), "configs": [],
     }  # fmt: skip
     if "error" in res["sanity"]:
         print(f"backend unusable: {res['sanity']['error']}")
     else:
         with contextlib.suppress(httpx.HTTPError, ValueError):
             client.embed(texts[:16])  # warm-up (model load, kernel compile)
-        for batch in map(int, a.batches.split(",")):
-            for conc in map(int, a.concurrency.split(",")):
-                r = run_config(client, texts, batch, conc, a.max_seconds)
+        for batch in map(int, args.batches.split(",")):
+            for conc in map(int, args.concurrency.split(",")):
+                r = run_config(client, texts, batch, conc, args.max_seconds)
                 res["configs"].append(r)
                 print(
                     f"batch={batch} conc={conc}: {r['texts_per_s']} texts/s, errors={r['errors']}",
                     flush=True,
                 )
-    out = Path(a.out_dir) / f"{dt.date.today()}-{a.label}.json"
+    out = Path(args.out_dir) / f"{dt.date.today()}-{args.label}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2))
     if res["configs"]:
@@ -356,7 +373,4 @@ def main() -> None:
     if not local:
         print("\n(CPU/GPU load above is of this machine, not the remote backend)")
     print(f"raw: {out}")
-
-
-if __name__ == "__main__":
-    main()
+    return 0

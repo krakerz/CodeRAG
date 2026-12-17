@@ -1,11 +1,16 @@
+import pytest
+
 from coderag.cli import main
 from coderag.store import open_store
 
 
-def test_stub_commands_exit_2(capsys):
-    for cmd in ("bench",):
-        assert main([cmd]) == 2
-    assert "not implemented yet" in capsys.readouterr().err
+def test_bench_usage_and_help(capsys):
+    assert main(["bench"]) == 2
+    out = capsys.readouterr().out
+    assert "embed" in out
+    with pytest.raises(SystemExit) as excinfo:
+        main(["bench", "embed", "--help"])
+    assert excinfo.value.code == 0
 
 
 def test_status_lists_indexes(tmp_path, monkeypatch, capsys):

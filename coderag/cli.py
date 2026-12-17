@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
 
+from coderag import bench as bench_cmd
 from coderag import llama_install
 from coderag import update as update_cmd
 from coderag.config import Config, ConfigError, load_config
@@ -33,8 +34,6 @@ from coderag.status_ui import (
 )
 from coderag.store import StoreError
 from coderag.version import __version__
-
-NOT_IMPLEMENTED = ("bench",)
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -208,8 +207,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="coderag", description="Local code RAG.")
     parser.add_argument("--version", action="version", version=f"coderag {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in NOT_IMPLEMENTED:
-        sub.add_parser(name, help=f"{name} (not implemented yet)")
     ix = sub.add_parser("index", help="index repos (incremental unless --fresh)")
     ix.add_argument("repos", nargs="*", help="repo names under the projects root, or paths")
     ix.add_argument("--all", action="store_true", help="every repo under the projects root")
@@ -252,14 +249,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     es.add_argument("--print-cmd", action="store_true", help="print the command and exit")
     llama_install.add_parser(sub)
     update_cmd.add_parser(sub)
+    bench_cmd.add_parser(sub)
     args = parser.parse_args(argv)
-    if args.command in NOT_IMPLEMENTED:
-        print(f"coderag {args.command}: not implemented yet", file=sys.stderr)
-        return 2
     if args.command == "llama-install":
         return llama_install.run(args)
     if args.command == "update":
         return update_cmd.run(args)
+    if args.command == "bench":
+        return bench_cmd.run(args)
     if args.command == "mcp-install":
         return _mcp_install(args)
     try:
