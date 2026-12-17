@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+### Added
+- `coderag bench embed` benchmarks an OpenAI-compatible `/v1/embeddings` backend: builds a shared sample of code chunks from your repos, sanity-checks that near-duplicate code embeds closer than unrelated code, then measures texts/s across batch and concurrency settings with CPU/GPU load; raw results land in `bench/results/`
+
+### Removed
+- The xerj replay benchmark and its dev scripts (`bench/replay_xerj.py`, `bench/embed_bench.py`); xerj is no longer in use, and the embed benchmark now ships as part of the program
+
 ## [0.4.1] - 2026-12-17
 
 ### Fixed

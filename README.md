@@ -156,6 +156,18 @@ coderag search slugify --json             # the hits as JSON
 
 `hybrid` falls back to keyword results (and says so) when the embed server is unreachable; `semantic` needs it. Indexes built with a different embedding model than the configured one are skipped for vector search.
 
+### Benchmarks
+
+`coderag bench embed` benchmarks an OpenAI-compatible `/v1/embeddings` backend: it samples code chunks from your repos, checks that near-duplicate code embeds closer than unrelated code, then measures texts/s across batch and concurrency settings. Build the shared sample once, then run a backend against it (the API key comes from `--key-env` or an `--env-file`):
+
+```sh
+coderag bench embed --build-sample ~/Projects/RepoA ~/Projects/RepoB   # once; writes bench/results/sample.jsonl
+coderag bench embed --label lmstudio-nomic15 --base-url http://127.0.0.1:1234/v1 \
+    --model text-embedding-nomic-embed-text-v1.5
+```
+
+Raw results — one `<date>-<label>.json` per run — land in `bench/results/`.
+
 ### MCP clients
 
 `coderag mcp-install <client>` registers the stdio server (`coderag mcp`, by the absolute path of the running `coderag`) in the client's config: it merges only the `coderag` entry into the existing file, keeps a backup next to it (`<file>.coderag.bak`) and is safe to repeat. `--print` shows the snippet and target without writing; `--scope project` writes the project-level file where the client has one; `coderag mcp-install --list` lists the clients.

@@ -668,7 +668,7 @@ class Searcher:
         return "" if ixs else f"no indexes in {self.cfg.data_dir}"
 
     def search_lexical(self, query: str, repo: str | None = None, limit: int = 10) -> SearchResult:
-        """Definition-first keyword search (like xerj_search): symbol hits, then BM25."""
+        """Definition-first keyword search: symbol hits, then BM25."""
         limit = _clamp(limit)
         q = _parse_query(query)
         if not q.terms:
