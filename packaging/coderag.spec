@@ -1,6 +1,7 @@
 # PyInstaller spec: onedir build of the `coderag` CLI (dist/coderag/coderag[.exe] + _internal/).
 # Windows also gets a windowless coderag-svc.exe for the background services.
 # Run through packaging/build.sh; needs the `build` dependency group.
+import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -86,3 +87,12 @@ if sys.platform == "win32":
     # Same code, no console: Task Scheduler starts it without a window (logs go to files).
     exes.append(EXE(pyz, a.scripts, options, exclude_binaries=True, name="coderag-svc", console=False))
 coll = COLLECT(*exes, a.binaries, a.datas, name="coderag")
+
+# On macOS PyInstaller rewrites each dylib's install name and re-signs it, so its SHA-256 no longer
+# matches the .sha256 sidecar; the pack then deletes the lib and tries to download it again.
+# Put the untouched bytes back (they depend only on libSystem and carry upstream's signature).
+# Unlink first: a fresh inode, not an in-place rewrite of a signed file macOS may have cached.
+bundled_libs = Path(DISTPATH) / "coderag" / "_internal" / dest / "libs"
+for src in wanted_files.values():
+    (bundled_libs / src.name).unlink()
+    shutil.copy2(src, bundled_libs / src.name)

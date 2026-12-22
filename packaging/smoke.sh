@@ -70,6 +70,21 @@ step "status (no indexes)"
 out=$("$bin" status)
 grep -q "no indexes" <<<"$out" || fail "status"
 
+step "bundled grammars match their checksums (the pack deletes a lib that doesn't)"
+set -- "$(dirname "$bin")"/_internal/tslp/tree-sitter-language-pack/*/libs
+libdir=$1
+[ -d "$libdir" ] || fail "no bundled grammar dir"
+if command -v sha256sum >/dev/null; then sha() { sha256sum "$1" | cut -d' ' -f1; }; else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+nlibs=0
+for sum in "$libdir"/*.sha256; do
+  lib=${sum%.sha256}
+  [ -f "$lib" ] || fail "sidecar without lib: $sum"
+  [ "$(sha "$lib")" = "$(tr -d '[:space:]' <"$sum")" ] || fail "checksum mismatch: $(basename "$lib")"
+  nlibs=$((nlibs + 1))
+done
+[ "$nlibs" -ge 14 ] || fail "expected 14 bundled grammars, found $nlibs"
+echo "$nlibs grammars verified"
+
 step "index --no-embed"
 out=$("$bin" index demo --no-embed 2>"$tmp/index.err") || { cat "$tmp/index.err" >&2; fail "index"; }
 echo "$out"

@@ -41,8 +41,11 @@ if [ "$os" = windows ]; then
     (cd "$stage" && uv run --project "$root" python -m zipfile -c "$root/dist/$archive" "$name")
 else
     archive="$name.tar.gz"
-    # bsdtar (macOS) spells the owner flags differently from GNU tar
-    if [ "$os" = macos ]; then owner=(--uid 0 --gid 0 --numeric-owner); else owner=(--owner=0 --group=0 --numeric-owner); fi
+    # bsdtar (macOS default) spells the owner flags differently from GNU tar; ask tar, not the OS
+    case "$(tar --version 2>/dev/null)" in
+        *bsdtar*) owner=(--uid 0 --gid 0 --numeric-owner) ;;
+        *) owner=(--owner=0 --group=0 --numeric-owner) ;;
+    esac
     tar -C "$stage" "${owner[@]}" -czf "dist/$archive" "$name"
 fi
 if command -v sha256sum >/dev/null; then
