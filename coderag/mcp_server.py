@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 
 from coderag.config import Config, load_config
 from coderag.embed import Embedder, EmbedError
@@ -105,10 +106,66 @@ def build_server(tools: CodeRagTools | None = None) -> MCPServer:
     return server
 
 
-def run() -> int:
-    # stdout carries the protocol: logs go to stderr only.
+DEFAULT_HTTP_HOST = "127.0.0.1"
+DEFAULT_HTTP_PORT = 8184
+HTTP_PATH = "/mcp"
+_LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
+
+
+def _bracket(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def http_security(host: str, allow_hosts: list[str] | None = None) -> TransportSecuritySettings:
+    """DNS-rebinding protection: loopback, the bind address and each `--allow-host` (any port)."""
+    names = list(_LOOPBACK)
+    bind = _bracket(host)
+    if bind not in names and bind not in ("0.0.0.0", "[::]"):
+        names.append(bind)
+    names += [_bracket(h) for h in allow_hosts or [] if h]
+    names = list(dict.fromkeys(names))
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{n}:*" for n in names],
+        allowed_origins=[f"http://{n}:*" for n in names],
+    )
+
+
+def build_http_app(
+    host: str = DEFAULT_HTTP_HOST,
+    allow_hosts: list[str] | None = None,
+    tools: CodeRagTools | None = None,
+):
+    """The Streamable HTTP ASGI app (serves `HTTP_PATH`)."""
+    return build_server(tools).streamable_http_app(
+        streamable_http_path=HTTP_PATH,
+        host=host,
+        transport_security=http_security(host, allow_hosts),
+    )
+
+
+def _setup_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     for noisy in ("httpx", "mcp"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def run() -> int:
+    # stdout carries the protocol: logs go to stderr only.
+    _setup_logging()
     build_server().run("stdio")
+    return 0
+
+
+def run_http(
+    host: str = DEFAULT_HTTP_HOST,
+    port: int = DEFAULT_HTTP_PORT,
+    allow_hosts: list[str] | None = None,
+) -> int:
+    """Serve Streamable HTTP at http://host:port/mcp. No auth: use loopback or the docker bridge."""
+    import uvicorn
+
+    _setup_logging()
+    app = build_http_app(host, allow_hosts)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
     return 0

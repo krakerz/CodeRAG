@@ -174,10 +174,12 @@ def _search(args: argparse.Namespace) -> int:
     return 0
 
 
-def _mcp() -> int:
-    from coderag.mcp_server import run
+def _mcp(args: argparse.Namespace) -> int:
+    from coderag import mcp_server
 
-    return run()
+    if args.http:
+        return mcp_server.run_http(args.host, args.port, args.allow_host)
+    return mcp_server.run()
 
 
 def _mcp_install(args: argparse.Namespace) -> int:
@@ -240,7 +242,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     sp.add_argument("--mode", choices=("lexical", "def", "semantic", "hybrid"), default="lexical")
     sp.add_argument("--limit", type=int, default=10)
     sp.add_argument("--json", action="store_true", help="print the hits as JSON")
-    sub.add_parser("mcp", help="run the MCP server on stdio")
+    mc = sub.add_parser("mcp", help="run the MCP server (stdio, or Streamable HTTP with --http)")
+    mc.add_argument("--http", action="store_true", help="serve http://HOST:PORT/mcp, not stdio")
+    mc.add_argument(
+        "--host", default="127.0.0.1", help="bind address with --http (default 127.0.0.1)"
+    )
+    mc.add_argument("--port", type=int, default=8184, help="port with --http (default 8184)")
+    mc.add_argument(
+        "--allow-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="extra Host header name to accept with --http (repeatable)",
+    )
     mi = sub.add_parser("mcp-install", help="register the MCP server in an agent client")
     mi.add_argument("client", nargs="?", help="claude-code, codex, opencode, gemini-cli, ...")
     mi.add_argument("--list", action="store_true", help="list the supported clients")
@@ -297,7 +311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "search":
             return _search(args)
         if args.command == "mcp":
-            return _mcp()
+            return _mcp(args)
         return _status(args)
     except (ConfigError, IndexerError, StoreError) as e:
         print(f"coderag: {e}", file=sys.stderr)

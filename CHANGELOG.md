@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+### Added
+- `coderag mcp --http [--host] [--port] [--allow-host NAME]` serves the MCP tools over Streamable HTTP at `/mcp` (default `127.0.0.1:8184`), with Host-header protection and extra allowed hosts for Docker clients
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

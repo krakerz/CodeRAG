@@ -15,12 +15,12 @@
 
 ## Description
 
-CodeRAG indexes each repo under `~/Projects` into its own SQLite file (tree-sitter chunks, FTS5 keyword index, sqlite-vec vectors) and answers keyword and meaning-based queries from coding agents over MCP. Passages come back as `repo/path:line` plus the code, not whole files.
+CodeRAG indexes each repo under your projects root (`~/Projects` by default) into its own SQLite file (tree-sitter chunks, FTS5 keyword index, sqlite-vec vectors) and answers keyword and meaning-based queries from coding agents over MCP. Passages come back as `repo/path:line` plus the code, not whole files.
 
 Embeddings come from an OpenAI-compatible `/v1/embeddings` server. By default that is llama.cpp's `llama-server` running `nomic-embed-text-v1.5`, started by `coderag embed-server` on any GPU backend (Vulkan, ROCm, CUDA, Metal) or on the CPU. LM Studio and Ollama are fallbacks.
 
 > [!NOTE]
-> Status: early development. Linux is the tested platform today; macOS (arm64) and Windows (x86_64) release builds are part of the 0.6.0 port, see [Limitations](#limitations).
+> Status: early development. CI runs the tests, an offline smoke test of the release build and an install test on Linux, macOS (arm64) and Windows (x86_64). Day-to-day use is on Linux so far; see [Limitations](#limitations).
 
 > [!IMPORTANT]
 > Keyword search works without an embedder. Meaning-based search (`semantic`, `hybrid`, `code_hybrid`) needs an embedding server that answers.
@@ -40,7 +40,7 @@ Embeddings come from an OpenAI-compatible `/v1/embeddings` server. By default th
 - `coderag watch` keeps all indexes current with file events and catches up on start. Embeddings that could not be computed (embedder down or busy) are retried every 5 minutes while keyword data stays usable.
 - Ignore rules: `.gitignore` files, `.git/info/exclude`, a projects-root ignore file (`~/Projects/.coderagignore`, can exclude whole repos) and a built-in list (build output, dependency trees, binaries, files over 1 MB, secrets, lock files).
 - `coderag embed-server` runs `llama-server` as the embedder: it finds the binary, downloads the model on first use and starts it with tuned defaults. Works with any llama.cpp build, including self-built ones that keep their `libggml*` libraries next to the binary.
-- `coderag llama-install` downloads the official prebuilt `llama-server` (Vulkan, ROCm, CUDA, CPU, macOS or Windows builds) or builds it from source on Linux, with no root needed.
+- `coderag llama-install` downloads the official prebuilt `llama-server` (Vulkan, ROCm, CUDA, CPU, macOS or Windows builds) or builds it from source on Linux and macOS, with no root needed.
 - Automatic embedder fallback: LM Studio or Ollama take over when `llama-server` isn't installed or doesn't answer. A fallback that serves a different model is refused for an index.
 - `coderag search` and an MCP server (`coderag mcp`) with four tools: definition-first keyword search, symbol lookup, hybrid keyword + meaning search (RRF) and index status.
 - `coderag status` shows every index (files, chunks, symbols, vectors, pending, model, last run) and whether the embed server answers.
@@ -54,7 +54,7 @@ Embeddings come from an OpenAI-compatible `/v1/embeddings` server. By default th
 ### Runtime
 
 - **Linux x86_64, macOS arm64 or Windows x86_64:** nothing to install for the release builds. The release bundles Python, the tree-sitter grammars and sqlite-vec.
-- An embedding server: llama.cpp `llama-server` (`coderag llama-install` fetches a prebuilt one, or builds it from source on Linux), or LM Studio / Ollama as fallbacks.
+- An embedding server: llama.cpp `llama-server` (`coderag llama-install` fetches a prebuilt one, or builds it from source on Linux and macOS), or LM Studio / Ollama as fallbacks.
 
 ### Build
 
@@ -131,7 +131,7 @@ claude mcp add coderag -- coderag mcp      # or: coderag mcp-install claude-code
 - `coderag update --check` only reports: exit 0 when up to date, 1 when an update is available, 2 on error. `--yes` skips the question.
 - It verifies the SHA-256, swaps the install (the old one is restored on any failure), refreshes the systemd units on Linux and restarts the services if they are running.
 - On Windows the swap is file by file with a journal and rollback, because a running `coderag.exe` can't be replaced in place. If a file is still locked (an MCP client or the services are running), the update is rolled back and you are asked to close the clients or run `coderag service stop`. Leftover `*.coderag-old` files are removed on the next run.
-- Copies installed with `uv tool` or run from a checkout print the right command instead (`uv tool upgrade coderag` / `git pull`).
+- Copies installed with `uv tool` or run from a checkout print the right command instead (`uv tool upgrade coderag` / `git pull` and `uv sync`).
 
 ## Building from source
 
@@ -207,9 +207,9 @@ coderag embed-server                   # run it (on Linux and macOS the process 
 Get `llama-server` if you don't have it (a prebuilt release into the llama.cpp folder above, found by `embed-server` without any config):
 
 ```sh
-coderag llama-install                          # prebuilt; backend auto-detected (Vulkan if present, else CPU)
-coderag llama-install --backend rocm           # vulkan | rocm | cuda | cpu (Windows: cpu, vulkan, cuda, rocm)
-coderag llama-install --from-source            # Linux only: clone, cmake and build under ~/.local/src (names missing tools, installs nothing)
+coderag llama-install                          # prebuilt; backend auto-detected (Vulkan if present, else CPU; Metal on macOS)
+coderag llama-install --backend rocm           # vulkan | rocm | cuda | cpu (ignored on macOS: Metal is built in)
+coderag llama-install --from-source            # Linux and macOS: clone, cmake and build under ~/.local/src (names missing tools, installs nothing)
 coderag llama-install --prefix DIR --write-config   # elsewhere; sets [embed.server] binary in the config
 ```
 
@@ -344,6 +344,129 @@ Any other MCP client takes the same entry (use the absolute path of `coderag` as
 {"mcpServers": {"coderag": {"command": "coderag", "args": ["mcp"]}}}
 ```
 
+### HTTP mode (Docker, remote clients)
+
+`coderag mcp` is stdio by default. `coderag mcp --http [--host H] [--port P] [--allow-host NAME ...]` serves the same four tools over Streamable HTTP at `http://H:P/mcp` (default `127.0.0.1:8184`). It starts nothing else: the embed server is only called on hybrid queries and sleeps when idle, as in stdio mode.
+
+DNS-rebinding protection stays on. Accepted `Host` headers are loopback, the bind address and every `--allow-host` name (any port); anything else gets `421`.
+
+There is no authentication in coderag itself: anyone who can reach the port can read the code index. Keep it on loopback (`127.0.0.1:8184`) and put a proxy that checks a token in front of it. [`contrib/token-proxy.py`](contrib/token-proxy.py) is one (Python standard library only, streams responses). It accepts `Authorization: Bearer <token>`, a `tp_<name>` cookie, or `?token=<token>` (for browsers: a redirect that sets the cookie). It rewrites `Host` to the upstream, so no `--allow-host` is needed. Caddy, nginx or any other proxy that checks a bearer token works the same way.
+
+<details>
+<summary>Example: Docker containers reach coderag through <code>token-proxy.py</code></summary>
+
+Create a random token in an owner-only file (the proxy refuses a file others can read):
+
+```sh
+mkdir -p ~/.config/coderag
+(umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.config/coderag/proxy-token)
+cp contrib/token-proxy.py ~/.local/bin/ && chmod +x ~/.local/bin/token-proxy.py   # from a clone of this repo
+```
+
+Two user units in `~/.config/systemd/user/` (not installed by `coderag service`): coderag on loopback, and the proxy on port 8183 in front of it. Keep coderag always on and don't give the proxy `--ensure-cmd` for it: the proxy runs that command synchronously and waits for it to exit, so a server that stays in the foreground would hang the first request.
+
+```ini
+# coderag-mcp-http.service
+[Unit]
+Description=CodeRAG MCP over HTTP (loopback only)
+
+[Service]
+ExecStart=%h/.local/bin/coderag mcp --http --host 127.0.0.1 --port 8184
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```ini
+# coderag-auth-proxy.service
+[Unit]
+Description=Token-checking proxy for CodeRAG MCP
+After=network.target coderag-mcp-http.service
+Wants=coderag-mcp-http.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/bin/token-proxy.py --name coderag --listen 0.0.0.0:8183 --upstream http://127.0.0.1:8184 --token-file %h/.config/coderag/proxy-token
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now coderag-mcp-http.service coderag-auth-proxy.service
+```
+
+In the container's MCP client config, use the URL `http://host.docker.internal:8183/mcp` with the header `Authorization: Bearer <token>` (the contents of the token file). On Linux, start the container with `--add-host=host.docker.internal:host-gateway`. The proxy listens on all interfaces, so limit port 8183 with your firewall to the networks that need it, e.g. Docker's `172.16.0.0/12`.
+
+</details>
+
+<details>
+<summary>The same on macOS and Windows</summary>
+
+The proxy and the two commands are the same; only the way they are kept running differs. With Docker Desktop, `host.docker.internal` works without `--add-host`. Docker Desktop also forwards container traffic to services that listen only on the host's `127.0.0.1`, so containers could reach port 8184 directly: there the token keeps out other machines on the network, not containers.
+
+**macOS** (launchd). Two agents in `~/Library/LaunchAgents/`; launchd doesn't expand `~`, so write full paths (replace `/Users/you`), and use the full path of `python3` (`which python3`; it comes with the Xcode Command Line Tools or Homebrew). Create the token file as on Linux. First `local.coderag.mcp-http.plist`, then `local.coderag.auth-proxy.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.coderag.mcp-http</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/you/.local/bin/coderag</string><string>mcp</string><string>--http</string>
+    <string>--host</string><string>127.0.0.1</string><string>--port</string><string>8184</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>local.coderag.auth-proxy</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/python3</string><string>-I</string><string>/Users/you/.local/bin/token-proxy.py</string>
+    <string>--name</string><string>coderag</string><string>--listen</string><string>0.0.0.0:8183</string>
+    <string>--upstream</string><string>http://127.0.0.1:8184</string>
+    <string>--token-file</string><string>/Users/you/.config/coderag/proxy-token</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
+```
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.coderag.mcp-http.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.coderag.auth-proxy.plist
+```
+
+Stop with `launchctl bootout gui/$(id -u)/local.coderag.auth-proxy` (and `…/local.coderag.mcp-http`).
+
+**Windows** (Task Scheduler, at logon, no console window). Needs Python 3 from python.org (for `pythonw.exe`). In PowerShell, write the token with Python itself (PowerShell's `>` would write UTF-16); a file under your profile is private to you:
+
+```powershell
+python -c "import os,pathlib,secrets; p=pathlib.Path(os.environ['APPDATA'],'coderag','proxy-token'); p.parent.mkdir(parents=True,exist_ok=True); p.write_text(secrets.token_urlsafe(32))"
+Copy-Item contrib\token-proxy.py "$env:LOCALAPPDATA\coderag\token-proxy.py"   # from a clone of this repo
+
+$at = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$app = "$env:LOCALAPPDATA\Programs\coderag"
+Register-ScheduledTask coderag-mcp-http -Trigger $at -Settings $set -Action (New-ScheduledTaskAction -Execute "$app\coderag-svc.exe" -Argument 'mcp --http --host 127.0.0.1 --port 8184')
+$proxy = "-I `"$env:LOCALAPPDATA\coderag\token-proxy.py`" --name coderag --listen 0.0.0.0:8183 --upstream http://127.0.0.1:8184 --token-file `"$env:APPDATA\coderag\proxy-token`""
+Register-ScheduledTask coderag-auth-proxy -Trigger $at -Settings $set -Action (New-ScheduledTaskAction -Execute (Get-Command pythonw).Source -Argument $proxy)
+Start-ScheduledTask coderag-mcp-http; Start-ScheduledTask coderag-auth-proxy
+```
+
+`coderag-svc.exe` is the windowless build of `coderag`. Windows Firewall asks once whether Python may accept connections on port 8183; allow private networks only. Remove with `Unregister-ScheduledTask coderag-auth-proxy` (and `coderag-mcp-http`).
+
+</details>
+
+Without a proxy, a direct bind to the docker bridge also works (host-gateway = `172.17.0.1`): `coderag mcp --http --host 172.17.0.1 --allow-host host.docker.internal`, MCP URL `http://host.docker.internal:8184/mcp`. That has no token, so never bind `0.0.0.0` on an untrusted network.
+
 ## Supported embedding backends
 
 | Backend | Used for | Default address | Notes |
@@ -355,7 +478,7 @@ Any other MCP client takes the same entry (use the absolute path of `coderag` as
 
 ## MCP tools
 
-The server (`coderag mcp`, stdio) offers these tools:
+The server (`coderag mcp`, stdio or `--http`) offers these tools:
 
 | Tool | Use it for |
 |---|---|
