@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -15,9 +16,20 @@ def scratch_home(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Path.home() on Windows
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
     monkeypatch.chdir(tmp_path)
     return home
+
+
+def _app_dir(name: str) -> str:
+    """Where VS Code / Claude Desktop keep their config, relative to the scratch home."""
+    if sys.platform == "darwin":
+        return f"Library/Application Support/{name}"
+    if sys.platform == "win32":
+        return f"AppData/Roaming/{name}"
+    return f".config/{name}"
 
 
 JSON_FILES = {
@@ -26,9 +38,9 @@ JSON_FILES = {
     "gemini-cli": (".gemini/settings.json", "mcpServers", {"command": CMD, "args": ["mcp"]}),
     "agy": (".gemini/antigravity/mcp_config.json", "mcpServers", {"command": CMD, "args": ["mcp"]}),
     "cursor": (".cursor/mcp.json", "mcpServers", {"command": CMD, "args": ["mcp"]}),
-    "vscode": (".config/Code/User/mcp.json", "servers",
+    "vscode": (f"{_app_dir('Code')}/User/mcp.json", "servers",
                {"type": "stdio", "command": CMD, "args": ["mcp"]}),
-    "claude-desktop": (".config/Claude/claude_desktop_config.json", "mcpServers",
+    "claude-desktop": (f"{_app_dir('Claude')}/claude_desktop_config.json", "mcpServers",
                        {"command": CMD, "args": ["mcp"]}),
 }  # fmt: skip
 
@@ -225,3 +237,13 @@ def test_agy_prefers_existing_cli_config(scratch_home):
     assert data["mcpServers"]["qmd"] == {"command": "qmd"}
     assert data["mcpServers"]["coderag"] == {"command": CMD, "args": ["mcp"]}
     assert not (scratch_home / ".gemini" / "antigravity").exists()
+
+
+@pytest.mark.parametrize(
+    ("client", "rel"),
+    [("vscode", "Code/User/mcp.json"), ("claude-desktop", "Claude/claude_desktop_config.json")],
+)
+def test_windows_paths_use_appdata(client, rel, scratch_home, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert mc.install(client, CMD).target == str(tmp_path / "Roaming" / rel)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import sqlite3
 import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -12,6 +11,7 @@ from pathlib import Path
 
 import sqlite_vec
 
+from coderag._sqlite import sqlite3
 from coderag.config import load_config
 
 

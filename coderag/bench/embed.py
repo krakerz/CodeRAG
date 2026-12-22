@@ -169,17 +169,22 @@ class Monitor(threading.Thread):
         self.cpu: list[float] = []
 
     @staticmethod
-    def _cpu_times() -> tuple[int, int]:
-        fields = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+    def _cpu_times() -> tuple[int, int] | None:
+        """None where /proc/stat doesn't exist (macOS, Windows)."""
+        try:
+            fields = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+        except (OSError, ValueError, IndexError):
+            return None
         return sum(fields), fields[3] + fields[4]  # total, idle+iowait
 
     def run(self) -> None:
         prev = self._cpu_times()
         while not self.stop_flag.wait(self.period):
             cur = self._cpu_times()
-            dt_total = cur[0] - prev[0]
-            if dt_total > 0:
-                self.cpu.append(100 * (1 - (cur[1] - prev[1]) / dt_total))
+            if cur is not None and prev is not None:
+                dt_total = cur[0] - prev[0]
+                if dt_total > 0:
+                    self.cpu.append(100 * (1 - (cur[1] - prev[1]) / dt_total))
             prev = cur
             for f in self.gpu_files:
                 with contextlib.suppress(OSError, ValueError):

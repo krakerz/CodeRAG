@@ -1,6 +1,9 @@
 import io
+import json
 import subprocess
+import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -8,6 +11,7 @@ import httpx
 import pytest
 
 from coderag import llama_install as li
+from coderag import paths
 
 TAG = "b9999"
 NAMES = [
@@ -22,6 +26,13 @@ NAMES = [
     f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz",
     f"llama-{TAG}-bin-ubuntu-x64.tar.gz",
     f"llama-{TAG}-bin-win-cpu-x64.zip",
+    f"llama-{TAG}-bin-win-cpu-arm64.zip",
+    f"llama-{TAG}-bin-win-vulkan-x64.zip",
+    f"llama-{TAG}-bin-win-cuda-12.4-x64.zip",
+    f"llama-{TAG}-bin-win-cuda-13.5-x64.zip",
+    f"llama-{TAG}-bin-win-rocm-10.0-x64.zip",
+    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "cudart-llama-bin-win-cuda-13.5-x64.zip",
     f"llama-{TAG}-ui.tar.gz",
 ]
 ASSETS = [{"name": n, "browser_download_url": f"https://dl.test/{n}"} for n in NAMES]
@@ -42,13 +53,37 @@ def test_asset_selection():
     assert pick("vulkan", "darwin", "x86_64") == f"llama-{TAG}-bin-macos-x64.tar.gz"
 
 
+def test_asset_selection_windows():
+    assert pick("vulkan", "win32", "AMD64") == f"llama-{TAG}-bin-win-vulkan-x64.zip"
+    assert pick("cpu", "win32", "AMD64") == f"llama-{TAG}-bin-win-cpu-x64.zip"
+    assert pick("cpu", "win32", "ARM64") == f"llama-{TAG}-bin-win-cpu-arm64.zip"
+    assert pick("cuda", "win32", "AMD64") == f"llama-{TAG}-bin-win-cuda-13.5-x64.zip"
+    assert pick("rocm", "win32", "AMD64") == f"llama-{TAG}-bin-win-rocm-10.0-x64.zip"
+
+
+def test_select_cudart_matches_toolkit_version():
+    for ver in ("12.4", "13.5"):
+        chosen = f"llama-{TAG}-bin-win-cuda-{ver}-x64.zip"
+        assert (
+            li.select_cudart(ASSETS, chosen)["name"] == f"cudart-llama-bin-win-cuda-{ver}-x64.zip"
+        )
+    assert li.select_cudart(ASSETS, f"llama-{TAG}-bin-win-vulkan-x64.zip") is None
+    assert li.select_cudart(ASSETS[:5], f"llama-{TAG}-bin-win-cuda-13.5-x64.zip") is None
+
+
+def test_build_from_source_refused_on_windows(monkeypatch):
+    monkeypatch.setattr(li.sys, "platform", "win32")
+    with pytest.raises(li.InstallError, match="isn't supported on Windows"):
+        li.build_from_source(Path("x"), "cpu")
+
+
 def test_asset_selection_errors():
     with pytest.raises(li.InstallError, match="no rocm build"):
         li.select_asset(ASSETS[:5], "rocm", "linux", "x86_64")
     with pytest.raises(li.InstallError, match="architecture"):
         pick("cpu", machine="riscv64")
     with pytest.raises(li.InstallError, match="--from-source"):
-        pick("cpu", "win32")
+        pick("cpu", "freebsd14")
 
 
 def test_detect_backend(monkeypatch):
@@ -146,6 +181,7 @@ def test_zip_extraction_and_traversal_guard(tmp_path):
     assert not (tmp_path / "escape").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_verify_runs_version(tmp_path):
     exe = tmp_path / "llama-server"
     exe.write_text("#!/bin/sh\necho 'version: 9999 (abc)' >&2\n")
@@ -173,7 +209,11 @@ def test_from_source_reports_missing_tools_and_runs_nothing(tmp_path):
     ran = []
     with pytest.raises(li.InstallError, match=r"missing: git, cmake, .*, glslc"):
         li.build_from_source(
-            tmp_path / "p", "vulkan", run=lambda *a, **k: ran.append(a), which=lambda n: None
+            tmp_path / "p",
+            "vulkan",
+            run=lambda *a, **k: ran.append(a),
+            which=lambda n: None,
+            system="linux",
         )
     assert not ran
 
@@ -203,7 +243,9 @@ def test_from_source_spirv_workaround(tmp_path, monkeypatch):
             (b / "libggml.so").write_text("lib")
         return subprocess.CompletedProcess(argv, rc, out, "")
 
-    binary = li.build_from_source(tmp_path / "prefix", "vulkan", run=run, which=lambda n: "/x/" + n)
+    binary = li.build_from_source(
+        tmp_path / "prefix", "vulkan", run=run, which=lambda n: "/x/" + n, system="linux"
+    )
     assert binary == tmp_path / "prefix" / "llama-server"
     assert (tmp_path / "prefix" / "libggml.so").read_text() == "lib"
     configures = [c for c in calls if c[0] == "cmake" and "-B" in c and "-DGGML_VULKAN=ON" in c]
@@ -225,19 +267,28 @@ def test_set_server_binary():
     assert out == '[embed.server]\nbinary = "/n"\nport = 1\n'
 
 
+def test_set_server_binary_windows_path_round_trips():
+    path = "C:\\Users\\me\\llama.cpp\\llama-server.exe"
+    for src in ("", "[embed.server]\nport = 1\n", '[embed.server]\nbinary = "old"\n'):
+        out = tomllib.loads(li.set_server_binary(src, path))
+        assert out["embed"]["server"]["binary"] == path
+
+
 def test_report_binary_prints_or_writes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(li.shutil, "which", lambda n: None)
-    monkeypatch.setattr(li, "DEFAULT_PREFIX", str(tmp_path / "default"))
+    monkeypatch.setattr(li, "default_prefix", lambda: tmp_path / "default")
     cfg = tmp_path / "cfg" / "config.toml"
-    other = tmp_path / "other" / "llama-server"
+    exe = paths.exe_name("llama-server")
+    other = tmp_path / "other" / exe
     other.parent.mkdir()
     other.write_text("")
     li.report_binary(other, write_config=False, cfg_path=cfg)
     out = capsys.readouterr().out
-    assert f'binary = "{other}"' in out and not cfg.exists()
+    line = f"binary = {json.dumps(str(other))}"  # a Windows path needs its backslashes escaped
+    assert line in out and not cfg.exists()
     li.report_binary(other, write_config=True, cfg_path=cfg)
-    assert f'binary = "{other}"' in cfg.read_text()
-    default = tmp_path / "default" / "llama-server"
+    assert line in cfg.read_text()
+    default = tmp_path / "default" / exe
     default.parent.mkdir()
     default.write_text("")
     li.report_binary(default, write_config=False, cfg_path=cfg)

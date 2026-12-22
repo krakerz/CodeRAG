@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from coderag import chunker
 from coderag.chunker import MAX_CHARS, chunk_file
 from coderag.langs import detect_language
 
@@ -246,3 +247,18 @@ def test_repo_files_do_not_crash():
             for _sym, idx in result.symbols:
                 assert 0 <= idx < len(result.chunks)
     assert seen > 5
+
+
+def test_unloadable_grammar_is_logged_once(monkeypatch, caplog):
+    def boom(name):
+        raise RuntimeError("no such grammar")
+
+    monkeypatch.setattr(chunker.tslp, "get_language", boom)
+    monkeypatch.setattr(chunker, "_warned", set())
+    monkeypatch.setattr(chunker._local, "parsers", {}, raising=False)
+    with caplog.at_level("WARNING", logger="coderag.chunker"):
+        assert chunker._parser("nogram") is None
+        chunker._local.parsers.clear()  # a second thread's cache: still one warning
+        assert chunker._parser("nogram") is None
+    msgs = [r.getMessage() for r in caplog.records if "nogram" in r.getMessage()]
+    assert len(msgs) == 1 and "no such grammar" in msgs[0]

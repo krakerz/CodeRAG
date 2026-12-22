@@ -12,19 +12,22 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
+from coderag import paths, service
+from coderag.service.systemd import SERVICES, refresh_units, restart_services  # noqa: F401
 from coderag.version import __version__
 
 REPO = "krakerz/CodeRAG"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
-SERVICES = ("coderag-embed.service", "coderag-watch.service")
 MAX_ARCHIVE = 1 << 30
 MAX_CHECKSUM = 4096
 OLD_SUFFIX = ".old"
+LEFTOVER_SUFFIX = ".coderag-old"  # Windows: a file set aside by swap_files
 
 
 class UpdateError(Exception):
@@ -32,7 +35,7 @@ class UpdateError(Exception):
 
 
 def default_install_root() -> Path:
-    return Path("~/.local/opt/coderag").expanduser()
+    return paths.install_root()
 
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
@@ -132,10 +135,21 @@ def fetch_latest(client: httpx.Client, token: str | None, url: str | None = None
     return select_release(data)
 
 
-def asset_names(version: str, machine: str | None = None) -> tuple[str, str]:
+def asset_names(
+    version: str, machine: str | None = None, system: str | None = None
+) -> tuple[str, str]:
+    """(archive, checksum) names as make-tarball.sh writes them for this OS."""
     machine = machine or platform.machine()
-    tarball = f"coderag-{version}-linux-{machine}.tar.gz"
-    return tarball, tarball + ".sha256"
+    system = system or sys.platform
+    if system == "win32":
+        arch = "arm64" if machine.lower() in ("arm64", "aarch64") else "x86_64"
+        archive = f"coderag-{version}-windows-{arch}.zip"
+    elif system == "darwin":
+        arch = "arm64" if machine in ("arm64", "aarch64") else machine
+        archive = f"coderag-{version}-macos-{arch}.tar.gz"
+    else:
+        archive = f"coderag-{version}-linux-{machine}.tar.gz"
+    return archive, archive + ".sha256"
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,13 +176,16 @@ def detect_install(
     return Install("source")
 
 
-def advice(install: Install) -> str:
+def advice(install: Install, system: str | None = None) -> str:
     if install.kind == "uv-tool":
         return "installed with uv: run `uv tool upgrade coderag`"
     if install.kind == "frozen-other":
+        win = (system or sys.platform) == "win32"
         return (
-            f"this copy runs from {install.root}, not the install.sh location"
-            f" ({default_install_root()}): re-run install.sh from the release tarball"
+            f"this copy runs from {install.root}, not the {'install.ps1' if win else 'install.sh'}"
+            f" location ({default_install_root()}): re-run"
+            f" {'install.ps1' if win else 'install.sh'} from the release"
+            f" {'zip' if win else 'tarball'}"
         )
     return "running from a source checkout: `git pull` and `uv sync` in it"
 
@@ -212,11 +229,12 @@ def download(client: httpx.Client, url: str, dest: Path, token: str | None, cap:
     return h.hexdigest()
 
 
-def find_onedir(extracted: Path) -> Path:
-    """The `coderag/` onedir inside the extracted tarball; symlinks never count."""
+def find_onedir(extracted: Path, system: str | None = None) -> Path:
+    """The `coderag/` onedir inside the extracted archive; symlinks never count."""
+    exe = paths.exe_name("coderag", system or sys.platform)
     for top in sorted(extracted.iterdir()):
         onedir = top / "coderag"
-        binary = onedir / "coderag"
+        binary = onedir / exe
         if (
             top.is_dir()
             and not top.is_symlink()
@@ -261,56 +279,90 @@ def swap_install(new: Path, root: Path) -> Path | None:
     return old if had_old else None
 
 
-def unit_dir() -> Path:
-    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config").expanduser()
-    return base / "systemd" / "user"
-
-
-def refresh_units(contrib: Path, dest: Path | None = None) -> list[str]:
-    """Copy shipped systemd user units from `contrib` into `dest`; returns copied unit names."""
-    if not contrib.is_dir() or contrib.is_symlink():
-        return []
-    target = dest or unit_dir()
-    copied: list[str] = []
-    for unit in SERVICES:
-        src = contrib / unit
-        if not src.is_file() or src.is_symlink():
-            continue
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, target / unit)
-            copied.append(unit)
-        except OSError as e:
-            print(f"coderag update: couldn't refresh {unit}: {e}", file=sys.stderr)
-    return copied
-
-
-def systemctl(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["systemctl", "--user", *args], capture_output=True, text=True, timeout=60, check=False
-    )
-
-
-def restart_services() -> list[str]:
-    """Reload systemd user units and restart the ones that are running."""
-    if not shutil.which("systemctl"):
-        return []
+def _extract(archive: Path, dest: Path) -> None:
+    """Unpack a .tar.gz or .zip; every member must stay inside `dest`."""
     try:
-        systemctl("daemon-reload")
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"coderag update: couldn't reload systemd units: {e}", file=sys.stderr)
-    restarted = []
-    for unit in SERVICES:
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as z:
+                root = dest.resolve()
+                for name in z.namelist():
+                    if not (dest / name).resolve().is_relative_to(root):
+                        raise UpdateError(f"unsafe path in archive: {name}")
+                z.extractall(dest)
+        else:
+            with tarfile.open(archive) as tf:
+                tf.extractall(dest, filter="data")
+    except (tarfile.TarError, zipfile.BadZipFile, OSError) as e:
+        raise UpdateError(f"couldn't unpack {archive.name}: {e}") from e
+
+
+def _set_aside_name(path: Path) -> Path:
+    """`<name>.coderag-old`, or `.coderag-old-<n>` when an older leftover is still locked."""
+    cand = path.with_name(path.name + LEFTOVER_SUFFIX)
+    n = 0
+    while True:
         try:
-            if systemctl("is-active", "--quiet", unit).returncode != 0:
-                continue
-            if systemctl("restart", unit).returncode == 0:
-                restarted.append(unit)
-            else:
-                print(f"coderag update: couldn't restart {unit}", file=sys.stderr)
-        except (OSError, subprocess.TimeoutExpired) as e:
-            print(f"coderag update: couldn't restart {unit}: {e}", file=sys.stderr)
-    return restarted
+            cand.unlink(missing_ok=True)
+            return cand
+        except OSError:
+            n += 1
+            cand = path.with_name(f"{path.name}{LEFTOVER_SUFFIX}-{n}")
+
+
+def swap_files(new: Path, root: Path) -> None:
+    """Windows: put the files of `new` into `root` one by one, all or nothing.
+
+    A running exe or DLL can be renamed but its folder can't, so the directory-rename
+    `swap_install` doesn't work there. Every existing file is set aside as
+    `<name>.coderag-old`, then the new ones move in; any failure undoes the journal.
+    """
+    # journal entries, undone newest first: ("moved", original, set-aside) / ("placed", path)
+    # / ("mkdir", dir)
+    journal: list[tuple[str, Path, Path | None]] = []
+    try:
+        if root.exists():
+            for f in sorted(p for p in root.rglob("*") if p.is_file()):
+                if LEFTOVER_SUFFIX in f.name:
+                    continue
+                aside = _set_aside_name(f)
+                os.replace(f, aside)
+                journal.append(("moved", f, aside))
+        for src in sorted(p for p in new.rglob("*") if p.is_file()):
+            dest = root / src.relative_to(new)
+            missing = [d for d in dest.parents if d.is_relative_to(root) and not d.exists()]
+            missing.reverse()  # shallowest first, so the undo removes the deepest first
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            journal.extend(("mkdir", d, None) for d in missing)
+            os.replace(src, dest)
+            journal.append(("placed", dest, None))
+    except OSError as e:
+        for kind, path, aside in reversed(journal):
+            try:
+                if kind == "moved" and aside is not None:
+                    os.replace(aside, path)
+                elif kind == "placed":
+                    path.unlink(missing_ok=True)
+                else:
+                    path.rmdir()
+            except OSError:
+                pass  # best effort: the next run's cleanup_leftovers handles stragglers
+        raise UpdateError(
+            f"a file in {root} is in use: stop the services (`coderag service stop`) and close"
+            f" MCP clients, then retry; nothing was changed ({e})"
+        ) from e
+
+
+def cleanup_leftovers(root: Path) -> None:
+    """Delete files an earlier Windows swap set aside (they were locked then); never fails."""
+    try:
+        for f in root.rglob(f"*{LEFTOVER_SUFFIX}*"):
+            try:
+                if f.is_file():
+                    f.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def apply_update(
@@ -320,9 +372,11 @@ def apply_update(
     token: str | None,
     *,
     machine: str | None = None,
+    system: str | None = None,
 ) -> list[str]:
     """Download, verify and swap in `release` at `root`; returns the restarted units."""
-    tarball, checksum = asset_names(release.version, machine)
+    system = system or sys.platform
+    tarball, checksum = asset_names(release.version, machine, system)
     missing = [n for n in (tarball, checksum) if n not in release.assets]
     if missing:
         raise UpdateError(f"release {release.tag} has no {', '.join(missing)}")
@@ -344,21 +398,38 @@ def apply_update(
             raise UpdateError(f"checksum mismatch for {tarball}: nothing was changed")
         extracted = staging / "extracted"
         extracted.mkdir()
-        try:
-            with tarfile.open(archive) as tf:
-                tf.extractall(extracted, filter="data")
-        except (tarfile.TarError, OSError) as e:
-            raise UpdateError(f"couldn't unpack {tarball}: {e}") from e
-        onedir = find_onedir(extracted)
-        verify_binary(onedir / "coderag", release.version)
+        _extract(archive, extracted)
+        onedir = find_onedir(extracted, system)
+        verify_binary(onedir / paths.exe_name("coderag", system), release.version)
         # Past this point only already-imported modules run: the old program directory is
         # renamed away, so a lazy import in this process would load files of the new build.
-        try:
-            old = swap_install(onedir, root)
-        except OSError as e:
-            raise UpdateError(f"couldn't replace {root} (rolled back): {e}") from e
-        refresh_units(onedir.parent / "contrib")
-        restarted = restart_services()
+        if system == "win32":
+            # a running service holds its exe open; stop them for the swap, start them after
+            try:
+                stopped = service.backend().stop_running()
+            except service.ServiceError:
+                stopped = []
+            try:
+                swap_files(onedir, root)
+            finally:
+                try:
+                    if stopped:
+                        service.backend().start(tuple(stopped))
+                except service.ServiceError:
+                    pass
+            restarted = stopped
+            cleanup_leftovers(root)
+        else:
+            try:
+                old = swap_install(onedir, root)
+            except OSError as e:
+                raise UpdateError(f"couldn't replace {root} (rolled back): {e}") from e
+            if system.startswith("linux"):
+                refresh_units(onedir.parent / "contrib")
+            try:
+                restarted = service.backend().restart_running()
+            except service.ServiceError:
+                restarted = []
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     if old is not None:
@@ -382,6 +453,8 @@ def run(args: argparse.Namespace) -> int:
 
 def _run(args: argparse.Namespace) -> int:
     current = parse_version(__version__)
+    if sys.platform == "win32":
+        cleanup_leftovers(default_install_root())
     token = find_token()
     with _client() as client:
         release = fetch_latest(client, token)

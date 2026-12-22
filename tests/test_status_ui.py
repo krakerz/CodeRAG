@@ -135,6 +135,7 @@ def test_ansi_color_on_vs_off_and_no_color_env(monkeypatch):
     assert _ANSI_RE.sub("", colored) == plain
 
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("coderag.osutil.enable_vt", lambda stream: True)  # no console in CI
     monkeypatch.delenv("NO_COLOR", raising=False)
     assert should_color() is True
     monkeypatch.setenv("NO_COLOR", "1")
@@ -224,7 +225,7 @@ def test_cli_status_flags(tmp_path, monkeypatch, capsys):
         write(repo, "a.py", f"def {name}():\n    return 1\n")
     cfg = tmp_path / "c.toml"
     cfg.write_text(
-        f'projects_root = "{root}"\ndata_dir = "{tmp_path / "d"}"\n'
+        f'projects_root = "{root.as_posix()}"\ndata_dir = "{(tmp_path / "d").as_posix()}"\n'
         '[embed]\nurls = ["http://127.0.0.1:9/v1"]\n'
     )
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))

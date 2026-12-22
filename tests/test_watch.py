@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from watchfiles import Change
@@ -79,3 +80,32 @@ def test_filter_drops_junk_early(cfg):
     assert not accept(Change.modified, str(root / "hidden/a.py"))
     assert not accept(Change.modified, "/elsewhere/a.py")
     assert accept(Change.modified, str(cfg.ignore_file))
+
+
+def _plan_at(root: Path, raw: str):
+    return plan_events(
+        [(Change.modified, raw)],
+        root,
+        {"app"},
+        has_git=lambda n: True,
+        excluded=lambda n: False,
+        ignored=lambda n, rel: False,
+    )
+
+
+def test_event_under_realpath_of_symlinked_root(tmp_path):
+    real = tmp_path / "real"
+    (real / "app").mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    p = _plan_at(link, str(real / "app" / "a.py"))
+    assert p.reindex == {"app": {"a.py"}}
+
+
+def test_case_changed_path_on_windows(monkeypatch):
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr("os.path.normcase", str.lower)
+    assert _plan_at(Path("/Proj"), "/proj/app/a.py").reindex == {"app": {"a.py"}}
+    if os.name != "nt":  # WindowsPath compares case-insensitively on its own
+        monkeypatch.setattr("sys.platform", "linux")
+        assert not _plan_at(Path("/Proj"), "/proj/app/a.py")

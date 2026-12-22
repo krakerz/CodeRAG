@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from coderag import osutil
 from coderag.config import Config
 from coderag.search import server_states
 from coderag.store import list_index_files, read_index_meta
@@ -136,7 +137,7 @@ def collect_status_report(
 def should_color(force: bool | None = None) -> bool:
     if force is not None:
         return force
-    return sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    return sys.stdout.isatty() and not os.environ.get("NO_COLOR") and osutil.enable_vt(sys.stdout)
 
 
 def _paint(text: str, *codes: str, color: bool) -> str:

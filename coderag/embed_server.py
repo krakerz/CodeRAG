@@ -3,12 +3,14 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
 
+from coderag import osutil
 from coderag.config import Config, EmbedServerConfig
 from coderag.llama_install import default_install_binary
 from coderag.ports import ensure_port
@@ -22,7 +24,7 @@ class EmbedServerError(RuntimeError):
 
 def resolve_binary(binary: str) -> Path:
     """A bare name is looked up on PATH; anything with a separator or ~ is taken as a path."""
-    if os.sep in binary or binary.startswith("~"):
+    if "/" in binary or os.sep in binary or binary.startswith("~"):
         path = Path(binary).expanduser()
         if path.is_file() and os.access(path, os.X_OK):
             return path
@@ -38,7 +40,7 @@ def resolve_binary(binary: str) -> Path:
 
 
 def resolve_model(model_file: str, data_dir: Path) -> Path:
-    if os.sep in model_file or model_file.startswith("~"):
+    if "/" in model_file or os.sep in model_file or model_file.startswith("~"):
         return Path(model_file).expanduser()
     return data_dir / "models" / model_file
 
@@ -47,6 +49,8 @@ def lib_env(
     binary: Path, base_env: Mapping[str, str], platform: str = sys.platform
 ) -> dict[str, str]:
     """Env additions so a self-built binary finds the libggml* that sit next to it."""
+    if platform == "win32":
+        return {}  # DLLs next to the exe load on their own
     var = "DYLD_LIBRARY_PATH" if platform == "darwin" else "LD_LIBRARY_PATH"
     patterns = LIB_PATTERNS["darwin" if platform == "darwin" else "linux"]
     here = binary.resolve().parent
@@ -113,6 +117,24 @@ def _auto_port(cfg: Config, model: Path) -> int:
         raise EmbedServerError(f"can't choose an embed server port: {e}") from e
 
 
+def _run_child(argv: list[str], env: dict[str, str]) -> int:
+    # Windows execvpe spawns a new process and exits: orphans the port, breaks the service.
+    try:
+        sys.stderr.fileno()
+        stream = sys.stderr
+    except (AttributeError, OSError, ValueError):
+        stream = None
+    flags = osutil.no_window_flags() if stream is None or not sys.stderr.isatty() else 0
+    proc = subprocess.Popen(argv, env=env, stdout=stream, stderr=stream, creationflags=flags)
+    osutil.kill_with_parent(proc)
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        proc.wait(10)
+        return 130
+
+
 def run(cfg: Config, *, download_only: bool = False, print_cmd: bool = False) -> int:
     sv = cfg.embed.server
     try:
@@ -137,5 +159,7 @@ def run(cfg: Config, *, download_only: bool = False, print_cmd: bool = False) ->
     except EmbedServerError as e:
         print(f"coderag: {e}", file=sys.stderr)
         return 2
+    if sys.platform == "win32":
+        return _run_child(argv, {**os.environ, **env_add})
     os.execvpe(argv[0], argv, {**os.environ, **env_add})
     return 0  # unreachable: execvpe replaces the process

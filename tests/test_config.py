@@ -1,3 +1,4 @@
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,16 @@ def test_defaults_when_missing(tmp_path):
     assert cfg.embed.server.port == "auto"
     assert cfg.max_file_bytes == 1024 * 1024
     assert cfg.projects_root == Path("~/Projects").expanduser()
+
+
+def test_ignore_file_follows_projects_root(tmp_path):
+    p = tmp_path / "c.toml"
+    root = tmp_path / "code"
+    p.write_text(f'projects_root = "{root.as_posix()}"\n')
+    assert load_config(p).ignore_file == root / ".coderagignore"
+    other = tmp_path / "ign"
+    p.write_text(f'projects_root = "{root.as_posix()}"\nignore_file = "{other.as_posix()}"\n')
+    assert load_config(p).ignore_file == other
 
 
 def test_env_var_selects_file(tmp_path, monkeypatch):
@@ -77,14 +88,16 @@ def test_invalid_toml(tmp_path):
 
 def test_example_config_loads_and_matches_defaults():
     example = Path(__file__).parent.parent / "contrib" / "config.example.toml"
-    assert load_config(example) == Config()
+    # the example documents the Linux/macOS layout; Windows' default data_dir is under LOCALAPPDATA
+    linux_data = Path("~/.local/share/coderag").expanduser()
+    assert load_config(example) == dataclasses.replace(Config(), data_dir=linux_data)
 
 
 def test_api_key_env_then_file(tmp_path, monkeypatch):
     env = tmp_path / "k.env"
     env.write_text("# c\nexport OTHER=1\nMY_KEY='from-file'\n")
     p = tmp_path / "c.toml"
-    p.write_text(f'[embed]\napi_key_env = "MY_KEY"\nenv_file = "{env}"\n')
+    p.write_text(f'[embed]\napi_key_env = "MY_KEY"\nenv_file = "{env.as_posix()}"\n')
     cfg = load_config(p).embed
     monkeypatch.delenv("MY_KEY", raising=False)
     assert embed_api_key(cfg) == "from-file"
@@ -178,7 +191,7 @@ def test_backend_key_from_its_own_env_file(tmp_path, monkeypatch):
     env.write_text("LM_KEY=secret\n")
     p = tmp_path / "c.toml"
     p.write_text(
-        f'[[embed.backends]]\nname="a"\nurl="u"\nmodel="m"\napi_key_env="LM_KEY"\nenv_file="{env}"\n'
+        f'[[embed.backends]]\nname="a"\nurl="u"\nmodel="m"\napi_key_env="LM_KEY"\nenv_file="{env.as_posix()}"\n'
         '[[embed.backends]]\nname="b"\nurl="v"\nmodel="m"\n'
     )
     monkeypatch.delenv("LM_KEY", raising=False)

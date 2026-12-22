@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
+### Added
+- Windows x86_64 and macOS arm64 release builds, with `install.ps1` for Windows and macOS support in `install.sh`
+- `coderag service install|uninstall|start|stop|restart|status` runs the embed server and the watcher as background services (systemd, launchd or Task Scheduler)
+- `coderag llama-install` downloads Windows builds of llama-server (CPU, Vulkan, CUDA with its runtime, ROCm)
+- `coderag update` updates Windows and macOS installs
+- `coderag init` sets up the projects root (the folder that `index --all` and the watcher use), by prompt or `--projects-root`
+
+### Changed
+- On Windows the config lives in `%APPDATA%\coderag` and the indexes in `%LOCALAPPDATA%\coderag`; Linux and macOS paths are unchanged
+- `install.sh` points to `coderag service install` for setting up the services
+- The ignore file follows the projects root (`<projects_root>/.coderagignore`) unless `ignore_file` is set; the install scripts start with `coderag init`
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

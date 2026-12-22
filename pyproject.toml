@@ -1,6 +1,6 @@
 [project]
 name = "coderag"
-version = "0.5.0"
+version = "0.6.0"
 description = "Local code RAG: per-repo SQLite index with tree-sitter chunks, FTS5 and sqlite-vec vectors."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -11,6 +11,8 @@ dependencies = [
     "httpx",
     "mcp>=2.3,<3",
     "pathspec>=1.1.1",
+    # uv's macOS Python has a sqlite3 without extension loading (see coderag/_sqlite.py)
+    "sqlean.py; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

@@ -1,6 +1,6 @@
 name: CI build
-# Called by pr-check.yml (every PR push) and build.yml (fallback build on main): one
-# definition, so a PR builds exactly what a release ships.
+# Called by pr-check.yml (every PR push) and build.yml (fallback build and cache warm-up on
+# main): one definition, so a PR builds exactly what a release ships.
 on:
   workflow_call:
     inputs:
@@ -9,9 +9,21 @@ on:
         type: boolean
         default: true
       upload:
-        description: Upload the tarball as build-linux-<tree>
+        description: Upload the archives as build-<os>-<tree>
         type: boolean
         default: true
+      full:
+        description: Test on macOS and Windows too (false = Linux only)
+        type: boolean
+        default: true
+      save-cache:
+        description: Save the uv cache (main only; PRs and dev pushes never save)
+        type: boolean
+        default: false
+      skip-if-cached:
+        description: Per OS, skip the tests when the uv cache is already warm (cache warm-up)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,36 +31,77 @@ permissions:
 env:
   UV_LOCKED: "1" # fail when uv.lock is out of date instead of silently re-resolving
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
-    # ubuntu-22.04 (glibc 2.35, pinned 2026-12): the oldest runner image still offered, so
-    # the built app runs on older distros too. Move it when GitHub retires the image.
-    runs-on: ubuntu-22.04
+    # Images pinned 2026-12. ubuntu-22.04 (glibc 2.35) is the oldest Linux runner still
+    # offered, so the built app runs on older distros too. Move them when GitHub retires one.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.full && '["ubuntu-22.04","macos-15","windows-2025"]' || '["ubuntu-22.04"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
+      # Warm-up only: a marker over what keys the uv cache (lockfile, never pyproject.toml,
+      # which holds the version), looked up per OS so each OS skips on its own.
+      - id: warm
+        if: inputs.skip-if-cached
+        uses: actions/cache/restore@v6
+        with:
+          path: .warm-marker
+          key: uv-warm-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
+          lookup-only: true
+      - if: steps.warm.outputs.cache-hit != 'true'
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.13"
           enable-cache: true
+          save-cache: ${{ inputs.save-cache }}
           cache-dependency-glob: uv.lock
-      - run: uv sync
-      - run: uv run ruff check
-      - run: uv run ruff format --check
-      - run: uv run pytest -q
+      - if: steps.warm.outputs.cache-hit != 'true'
+        run: uv sync
+      - if: steps.warm.outputs.cache-hit != 'true'
+        run: uv run ruff check
+      - if: steps.warm.outputs.cache-hit != 'true'
+        run: uv run ruff format --check
+      - if: steps.warm.outputs.cache-hit != 'true'
+        run: uv run pytest -q
+      # Saved only after the tests passed; setup-uv saves the uv cache itself in its post step.
+      - if: inputs.save-cache && steps.warm.outputs.cache-hit != 'true'
+        run: touch .warm-marker
+      - if: inputs.save-cache && steps.warm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .warm-marker
+          key: uv-warm-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
 
   build:
     if: inputs.build
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, name: linux }
+          - { os: macos-15, name: macos }
+          - { os: windows-2025, name: windows }
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.13"
           enable-cache: true
+          save-cache: ${{ inputs.save-cache }}
           cache-dependency-glob: uv.lock
       - name: Build the standalone app
         run: packaging/build.sh
       - name: Smoke test (offline)
+        env:
+          PYTHON: uv run python
         run: packaging/smoke.sh
       - name: Package
         id: bundle
@@ -57,19 +110,33 @@ jobs:
           tree=$(git rev-parse 'HEAD^{tree}')
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Install from the tarball into a scratch HOME
+        if: matrix.name != 'windows'
         run: |
           scratch="$RUNNER_TEMP/install-test"
           mkdir -p "$scratch/home" "$scratch/x"
-          tar -xzf dist/coderag-*-linux-x86_64.tar.gz -C "$scratch/x"
+          tar -xzf dist/coderag-*.tar.gz -C "$scratch/x"
           HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/.config" "$scratch"/x/*/install.sh
           "$scratch/home/.local/bin/coderag" --version
           "$scratch/home/.local/bin/coderag" --help >/dev/null
+      - name: Install from the zip into a scratch LOCALAPPDATA
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $scratch = Join-Path $env:RUNNER_TEMP 'install-test'
+          New-Item -ItemType Directory -Force "$scratch\x" | Out-Null
+          Expand-Archive -Path (Get-Item dist\coderag-*.zip).FullName -DestinationPath "$scratch\x"
+          $env:LOCALAPPDATA = $scratch
+          & powershell -ExecutionPolicy Bypass -File (Get-Item "$scratch\x\*\install.ps1").FullName
+          if ($LASTEXITCODE) { throw "install.ps1 failed" }
+          & "$scratch\Programs\coderag\coderag.exe" --version
+          if ($LASTEXITCODE) { throw "coderag.exe --version failed" }
       - if: inputs.upload
         uses: actions/upload-artifact@v7
         with:
-          name: build-linux-${{ steps.bundle.outputs.tree }}
+          name: build-${{ matrix.name }}-${{ steps.bundle.outputs.tree }}
           path: |
-            dist/coderag-*-linux-x86_64.tar.gz
-            dist/coderag-*-linux-x86_64.tar.gz.sha256
+            dist/coderag-*.tar.gz
+            dist/coderag-*.zip
+            dist/*.sha256
           retention-days: 7
           if-no-files-found: error

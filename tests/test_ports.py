@@ -1,4 +1,5 @@
 import socket
+import sys
 
 import httpx
 import pytest
@@ -120,7 +121,8 @@ def test_embedder_picks_up_the_port_once_it_exists(tmp_path):
 def test_status_shows_port(tmp_path, monkeypatch, capsys):
     c = tmp_path / "c.toml"
     c.write_text(
-        f'data_dir = "{tmp_path / "d"}"\n[[embed.backends]]\nname="x"\nurl="auto"\nmodel="m"\n'
+        f'data_dir = "{(tmp_path / "d").as_posix()}"\n'
+        '[[embed.backends]]\nname="x"\nurl="auto"\nmodel="m"\n'
     )
     monkeypatch.setenv("CODERAG_CONFIG", str(c))
     main(["status"])
@@ -153,6 +155,7 @@ def test_print_cmd_does_not_choose_a_port(tmp_path, monkeypatch, capsys):
     assert "--port 31111" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_run_auto_port_is_passed_to_llama_server(tmp_path, monkeypatch):
     exe = tmp_path / "llama-server"
     exe.write_text("#!/bin/sh\n")
