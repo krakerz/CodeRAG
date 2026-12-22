@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -14,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from coderag import osutil
 from coderag.chunker import chunk_file
 from coderag.config import Config
 from coderag.embed import Embedder, EmbedUnavailable
@@ -75,13 +75,13 @@ def repo_lock(cfg: Config, repo: Path, *, wait: bool = True) -> Iterator[None]:
     lock_path = cfg.data_dir / f"{slugify(repo.name)}.lock"
     with open(lock_path, "a") as fh:
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+            osutil.lock(fh, wait=wait)
         except BlockingIOError:
             raise IndexLocked(f"{repo.name}: another coderag process is indexing it") from None
         try:
             yield
         finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+            osutil.unlock(fh)
 
 
 def embed_text(path: str, start: int, end: int, symbol: str, text: str) -> str:

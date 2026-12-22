@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pathspec import GitIgnoreSpec
 
+from coderag import osutil
 from coderag.config import Config
 
 JUNK_DIRS = frozenset(
@@ -188,6 +189,7 @@ def _git_files(repo: Path) -> list[str] | None:
                 "--exclude-standard",
             ],
             capture_output=True,
+            creationflags=osutil.no_window_flags(),
             check=True,
         )
     except (OSError, subprocess.CalledProcessError):

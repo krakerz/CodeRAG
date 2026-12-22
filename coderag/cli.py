@@ -11,7 +11,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from coderag import bench as bench_cmd
-from coderag import llama_install
+from coderag import llama_install, osutil, paths
+from coderag import service as service_cmd
 from coderag import update as update_cmd
 from coderag.config import Config, ConfigError, load_config
 from coderag.embed import Embedder, EmbedError
@@ -70,7 +71,7 @@ class _Progress:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self.tty = sys.stderr.isatty()
+        self.tty = sys.stderr.isatty() and osutil.enable_vt(sys.stderr)
 
     def __call__(self, phase: str, done: int, total: int) -> None:
         if self.tty:
@@ -203,7 +204,25 @@ def _mcp_install(args: argparse.Namespace) -> int:
     return 0
 
 
+_LOG_ROLL_BYTES = 10 * 1024 * 1024
+
+
+def _redirect_windowless(argv: Sequence[str]) -> None:
+    """Send output to a log file when there is no console (the windowless coderag-svc.exe)."""
+    # Without this, the first print() or log line would crash a service that has no stdout.
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    command = next((a for a in argv if not a.startswith("-")), "coderag")
+    log = paths.log_dir() / f"{command}.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if log.exists() and log.stat().st_size > _LOG_ROLL_BYTES:
+        log.replace(log.with_name(log.name + ".1"))
+    fh = open(log, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 (lives as long as the process)
+    sys.stdout = sys.stderr = fh
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _redirect_windowless(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="coderag", description="Local code RAG.")
     parser.add_argument("--version", action="version", version=f"coderag {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -226,7 +245,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mi.add_argument("--list", action="store_true", help="list the supported clients")
     mi.add_argument("--print", action="store_true", help="show the config, write nothing")
     mi.add_argument("--scope", choices=("user", "project"), default="user")
-    sub.add_parser("watch", help="keep all indexes current (inotify)")
+    sub.add_parser("watch", help="keep all indexes current (file events)")
     st = sub.add_parser("status", help="show every index and whether the embed server answers")
     st_mode = st.add_mutually_exclusive_group()
     st_mode.add_argument("--plain", action="store_true", help="legacy tab-separated output")
@@ -250,11 +269,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     llama_install.add_parser(sub)
     update_cmd.add_parser(sub)
     bench_cmd.add_parser(sub)
+    service_cmd.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "llama-install":
         return llama_install.run(args)
     if args.command == "update":
         return update_cmd.run(args)
+    if args.command == "service":
+        return service_cmd.run(args)
     if args.command == "bench":
         return bench_cmd.run(args)
     if args.command == "mcp-install":

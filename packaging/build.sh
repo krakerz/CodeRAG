@@ -5,4 +5,4 @@ cd "$(dirname "$0")/.."
 rm -rf build/coderag dist/coderag
 uv run --group build pyinstaller --noconfirm --clean \
     --distpath dist --workpath build/pyinstaller packaging/coderag.spec
-echo "built dist/coderag/coderag ($(du -sh dist/coderag | cut -f1))"
+echo "built dist/coderag/ ($(du -sh dist/coderag | cut -f1))"

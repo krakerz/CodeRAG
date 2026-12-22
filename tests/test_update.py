@@ -1,13 +1,17 @@
 import argparse
 import hashlib
 import io
+import subprocess
 import tarfile
+import types
+import zipfile
 from pathlib import Path
 
 import httpx
 import pytest
 
 from coderag import update
+from coderag.service import systemd
 
 API = "https://api.github.com/repos/krakerz/CodeRAG"
 TARBALL = "coderag-0.2.0-linux-x86_64.tar.gz"
@@ -61,7 +65,9 @@ def root(tmp_path, monkeypatch) -> Path:
     r.mkdir(parents=True)
     (r / "coderag").write_text("old")
     monkeypatch.setattr(update, "verify_binary", lambda binary, version: None)
-    monkeypatch.setattr(update, "restart_services", lambda: [])
+    monkeypatch.setattr(
+        update.service, "backend", lambda: types.SimpleNamespace(restart_running=lambda: [])
+    )
     return r
 
 
@@ -252,10 +258,10 @@ def test_restart_only_active_units(monkeypatch):
             if args[0] in ("daemon-reload", "restart") or args[-1] == "coderag-watch.service"
             else 3
         )
-        return update.subprocess.CompletedProcess(args, rc, "", "")
+        return subprocess.CompletedProcess(args, rc, "", "")
 
-    monkeypatch.setattr(update.shutil, "which", lambda name: "/usr/bin/systemctl")
-    monkeypatch.setattr(update, "systemctl", fake)
+    monkeypatch.setattr(systemd.shutil, "which", lambda name: "/usr/bin/systemctl")
+    monkeypatch.setattr(systemd, "systemctl", fake)
     assert update.restart_services() == ["coderag-watch.service"]
     assert calls[0] == ("daemon-reload",)
     assert ("restart", "coderag-watch.service") in calls
@@ -318,3 +324,179 @@ def test_update_without_tty_needs_yes(tmp_path, root, monkeypatch, capsys):
     assert run_cli(monkeypatch, client, root=root) == 2
     assert "--yes" in capsys.readouterr().err
     assert (root / "coderag").read_text() == "old"
+
+
+def test_asset_names_per_system():
+    assert update.asset_names("1.0.0", "x86_64", "linux")[0] == "coderag-1.0.0-linux-x86_64.tar.gz"
+    assert update.asset_names("1.0.0", "aarch64", "darwin") == (
+        "coderag-1.0.0-macos-arm64.tar.gz",
+        "coderag-1.0.0-macos-arm64.tar.gz.sha256",
+    )
+    assert update.asset_names("1.0.0", "AMD64", "win32") == (
+        "coderag-1.0.0-windows-x86_64.zip",
+        "coderag-1.0.0-windows-x86_64.zip.sha256",
+    )
+    assert update.asset_names("1.0.0", "ARM64", "win32")[0] == "coderag-1.0.0-windows-arm64.zip"
+
+
+def test_advice_names_install_ps1_on_windows():
+    got = update.advice(update.Install("frozen-other", Path("C:/x")), "win32")
+    assert "install.ps1" in got and "install.sh" not in got
+
+
+WIN = "coderag-0.2.0-windows-x86_64"
+
+
+def make_zip(entries: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, text in entries.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+def test_zip_extracts_and_onedir_is_found_for_windows(tmp_path):
+    archive = tmp_path / f"{WIN}.zip"
+    archive.write_bytes(make_zip({f"{WIN}/coderag/coderag.exe": "x", f"{WIN}/coderag/a.dll": "y"}))
+    out = tmp_path / "out"
+    out.mkdir()
+    update._extract(archive, out)
+    assert update.find_onedir(out, "win32") == out / WIN / "coderag"
+    with pytest.raises(update.UpdateError):
+        update.find_onedir(out, "linux")
+
+
+def test_unsafe_zip_member_is_refused(tmp_path):
+    archive = tmp_path / "bad.zip"
+    archive.write_bytes(make_zip({"../escape.txt": "x"}))
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(update.UpdateError, match="unsafe"):
+        update._extract(archive, out)
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def swap_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    root = tmp_path / "prog"
+    (root / "_internal").mkdir(parents=True)
+    (root / "coderag.exe").write_text("old")
+    (root / "_internal" / "a.dll").write_text("old-a")
+    new = tmp_path / "new"
+    (new / "_internal" / "sub").mkdir(parents=True)
+    (new / "coderag.exe").write_text("new")
+    (new / "_internal" / "a.dll").write_text("new-a")
+    (new / "_internal" / "sub" / "b.dll").write_text("new-b")
+    return new, root
+
+
+def test_swap_files_replaces_every_file(tmp_path):
+    new, root = swap_fixture(tmp_path)
+    update.swap_files(new, root)
+    assert (root / "coderag.exe").read_text() == "new"
+    assert (root / "_internal" / "sub" / "b.dll").read_text() == "new-b"
+    assert (root / "coderag.exe.coderag-old").read_text() == "old"
+    update.cleanup_leftovers(root)
+    assert not list(root.rglob("*.coderag-old*"))
+    assert (root / "_internal" / "a.dll").read_text() == "new-a"
+
+
+def test_swap_files_into_missing_root(tmp_path):
+    new, _ = swap_fixture(tmp_path)
+    update.swap_files(new, tmp_path / "fresh" / "prog")
+    assert (tmp_path / "fresh" / "prog" / "_internal" / "sub" / "b.dll").read_text() == "new-b"
+
+
+def test_swap_files_rolls_back_when_a_replace_fails(tmp_path, monkeypatch):
+    new, root = swap_fixture(tmp_path)
+    real = update.os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(src)
+        # 2 originals set aside, then the 1st new file moves in; the 2nd move-in fails
+        if len(calls) == 4:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(update.os, "replace", flaky)
+    with pytest.raises(update.UpdateError, match="in use"):
+        update.swap_files(new, root)
+    monkeypatch.setattr(update.os, "replace", real)
+    assert (root / "coderag.exe").read_text() == "old"
+    assert (root / "_internal" / "a.dll").read_text() == "old-a"
+    assert not list(root.rglob("*.coderag-old*"))
+    assert not (root / "_internal" / "sub").exists()
+
+
+def test_cleanup_leftovers_ignores_locked_files(tmp_path, monkeypatch):
+    (tmp_path / "x.dll.coderag-old").write_text("1")
+    (tmp_path / "x.dll.coderag-old-2").write_text("2")
+    (tmp_path / "keep.dll").write_text("3")
+    update.cleanup_leftovers(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["keep.dll"]
+    (tmp_path / "y.coderag-old").write_text("1")
+
+    def busy(self, *a, **k):
+        raise OSError("busy")
+
+    monkeypatch.setattr(Path, "unlink", busy)
+    update.cleanup_leftovers(tmp_path)  # must not raise
+    update.cleanup_leftovers(tmp_path / "missing")
+
+
+def windows_release_client(data: bytes) -> tuple[update.Release, httpx.Client]:
+    zname = f"{WIN}.zip"
+    digest = hashlib.sha256(data).hexdigest()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/assets/1"):
+            return httpx.Response(200, content=data)
+        return httpx.Response(200, text=f"{digest}  {zname}\n")
+
+    rel = update.Release(
+        "v0.2.0",
+        "0.2.0",
+        (0, 2, 0, 1),
+        {zname: f"{API}/releases/assets/1", zname + ".sha256": f"{API}/releases/assets/2"},
+    )
+    return rel, httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_apply_update_on_windows_stops_swaps_and_restarts(tmp_path, monkeypatch):
+    data = make_zip({f"{WIN}/coderag/coderag.exe": "new", f"{WIN}/coderag/_internal/l.dll": "n"})
+    rel, client = windows_release_client(data)
+    root = tmp_path / "opt" / "coderag"
+    root.mkdir(parents=True)
+    (root / "coderag.exe").write_text("old")
+    events: list[str] = []
+    backend = types.SimpleNamespace(
+        stop_running=lambda: events.append("stop") or ["embed", "watch"],
+        start=lambda names: events.append(f"start {names}"),
+    )
+    monkeypatch.setattr(update.service, "backend", lambda: backend)
+    monkeypatch.setattr(update, "verify_binary", lambda binary, version: None)
+    got = update.apply_update(rel, root, client, None, machine="AMD64", system="win32")
+    assert got == ["embed", "watch"]
+    assert events == ["stop", "start ('embed', 'watch')"]
+    assert (root / "coderag.exe").read_text() == "new"
+    assert not list(root.rglob("*.coderag-old*"))
+
+
+def test_windows_swap_failure_still_restarts_services(tmp_path, monkeypatch):
+    rel, client = windows_release_client(make_zip({f"{WIN}/coderag/coderag.exe": "n"}))
+    root = tmp_path / "opt" / "coderag"
+    root.mkdir(parents=True)
+    events: list[str] = []
+    backend = types.SimpleNamespace(
+        stop_running=lambda: ["embed"], start=lambda names: events.append("start")
+    )
+    monkeypatch.setattr(update.service, "backend", lambda: backend)
+    monkeypatch.setattr(update, "verify_binary", lambda binary, version: None)
+
+    def boom(new, dest):
+        raise update.UpdateError("in use")
+
+    monkeypatch.setattr(update, "swap_files", boom)
+    with pytest.raises(update.UpdateError, match="in use"):
+        update.apply_update(rel, root, client, None, machine="AMD64", system="win32")
+    assert events == ["start"]

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -45,6 +47,29 @@ class Plan:
         )
 
 
+def _roots(root: Path) -> tuple[Path, ...]:
+    """The root and its realpath (FSEvents reports /private/var/... for /var/...)."""
+    real = root.resolve()
+    return (root,) if real == root else (root, real)
+
+
+def _rel_parts(path: Path, roots: tuple[Path, ...]) -> tuple[str, ...] | None:
+    """`path` relative to the first matching root; None when outside all of them."""
+    for r in roots:
+        try:
+            return path.relative_to(r).parts
+        except ValueError:
+            pass
+    if sys.platform == "win32":  # drive-letter and folder case may differ
+        for r in roots:
+            pp, rp = path.parts, r.parts
+            if len(pp) >= len(rp) and all(
+                os.path.normcase(a) == os.path.normcase(b) for a, b in zip(pp, rp, strict=False)
+            ):
+                return pp[len(rp) :]
+    return None
+
+
 def plan_events(
     changes: Iterable[tuple[Change, str]],
     root: Path,
@@ -57,14 +82,14 @@ def plan_events(
 ) -> Plan:
     """Turn raw file events into per-repo actions. Pure apart from the callbacks."""
     plan = Plan()
+    roots = _roots(root)
     for change, raw in changes:
         path = Path(raw)
         if ignore_file is not None and path == ignore_file:
             plan.rescan_all = True
             continue
-        try:
-            parts = path.relative_to(root).parts
-        except ValueError:
+        parts = _rel_parts(path, roots)
+        if parts is None:
             continue
         if not parts:
             continue
@@ -101,14 +126,14 @@ def plan_events(
 def make_filter(cfg: Config, ignorer: Ignorer) -> Callable[[Change, str], bool]:
     """Early drop of events in ignored paths, before they reach the planner."""
     root = cfg.projects_root
+    roots = _roots(root)
 
     def accept(change: Change, raw: str) -> bool:
         path = Path(raw)
         if path == cfg.ignore_file:
             return True
-        try:
-            parts = path.relative_to(root).parts
-        except ValueError:
+        parts = _rel_parts(path, roots)
+        if parts is None:
             return False
         if len(parts) <= 1:
             return True
@@ -264,7 +289,10 @@ class Watcher:
 
 def run(cfg: Config) -> int:
     stop = threading.Event()
-    for sig in (signal.SIGTERM, signal.SIGINT):
+    sigs = [signal.SIGTERM, signal.SIGINT]
+    if hasattr(signal, "SIGBREAK"):  # Windows console close / Ctrl+Break
+        sigs.append(signal.SIGBREAK)
+    for sig in sigs:
         signal.signal(sig, lambda *_: stop.set())
     with Embedder(cfg.embed, data_dir=cfg.data_dir) as embedder:
         Watcher(cfg, embedder, stop).run()

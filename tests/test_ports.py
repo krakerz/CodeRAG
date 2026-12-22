@@ -1,4 +1,5 @@
 import socket
+import sys
 
 import httpx
 import pytest
@@ -153,6 +154,7 @@ def test_print_cmd_does_not_choose_a_port(tmp_path, monkeypatch, capsys):
     assert "--port 31111" in capsys.readouterr().out
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_run_auto_port_is_passed_to_llama_server(tmp_path, monkeypatch):
     exe = tmp_path / "llama-server"
     exe.write_text("#!/bin/sh\n")

@@ -1,5 +1,7 @@
 # Copy to ~/.config/coderag/config.toml (or point $CODERAG_CONFIG at it).
 # Every key is optional; the values below are the defaults.
+# On Windows write paths with forward slashes ("C:/Users/me/Projects") or in single quotes
+# ('C:\Users\me\Projects'); a double-quoted backslash is a TOML escape.
 
 projects_root = "~/Projects"
 data_dir = "~/.local/share/coderag"

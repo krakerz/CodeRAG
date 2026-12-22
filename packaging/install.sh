@@ -2,7 +2,8 @@
 # Installs CodeRAG for the current user: no root, no Python needed.
 #   ~/.local/opt/coderag          the program directory (replaced atomically, kept as .old until done)
 #   ~/.local/bin/coderag          symlink to it
-#   ~/.config/systemd/user/       the two service units (copied, never enabled or started)
+#   ~/.config/systemd/user/       the two service units (Linux only; copied, never enabled or started)
+#   macOS: clears the Gatekeeper quarantine flag on the install (unsigned build)
 # Usage: ./install.sh [--uninstall]
 set -eu
 
@@ -11,6 +12,7 @@ opt="$HOME/.local/opt/coderag"
 bin_dir="$HOME/.local/bin"
 unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 units="coderag-embed.service coderag-watch.service"
+os=$(uname -s)
 
 die() { echo "install.sh: $*" >&2; exit 1; }
 reload_systemd() {
@@ -30,8 +32,12 @@ case "${1:-}" in
 esac
 
 if [ "${mode:-}" = uninstall ]; then
-    echo "If the services are running, stop them first:"
-    echo "  systemctl --user disable --now coderag-watch.service coderag-embed.service"
+    echo "If the services are running, remove them first:"
+    if [ "$os" = Linux ]; then
+        echo "  systemctl --user disable --now coderag-watch.service coderag-embed.service"
+    else
+        echo "  coderag service uninstall"
+    fi
     link="$bin_dir/coderag"
     if [ -L "$link" ] && [ "$(readlink "$link")" = "$opt/coderag" ]; then
         rm -f "$link"
@@ -47,7 +53,8 @@ fi
 here=$(cd "$(dirname "$0")" && pwd)
 [ -x "$here/coderag/coderag" ] || die "$here/coderag/coderag not found: run this from the unpacked release"
 
-mkdir -p "$(dirname "$opt")" "$bin_dir" "$unit_dir"
+mkdir -p "$(dirname "$opt")" "$bin_dir"
+if [ "$os" = Linux ]; then mkdir -p "$unit_dir"; fi
 stage=$(mktemp -d "$(dirname "$opt")/.coderag-install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT INT TERM
 
@@ -59,6 +66,8 @@ if ! mv "$stage/coderag" "$opt"; then
     if [ -e "$opt.old" ]; then mv "$opt.old" "$opt"; fi
     die "couldn't move the new program into place; the previous install was restored"
 fi
+# Unsigned build: Gatekeeper blocks quarantined binaries (browser downloads).
+if [ "$os" = Darwin ]; then xattr -dr com.apple.quarantine "$opt" 2>/dev/null || true; fi
 if ! "$opt/coderag" --version >/dev/null 2>&1; then
     rm -rf "$opt"
     if [ -e "$opt.old" ]; then mv "$opt.old" "$opt"; fi
@@ -73,7 +82,7 @@ fi
 ln -s "$opt/coderag" "$bin_dir/.coderag.$$"
 mv -f "$bin_dir/.coderag.$$" "$bin_dir/coderag"
 
-if [ -d "$here/contrib" ]; then
+if [ "$os" = Linux ] && [ -d "$here/contrib" ]; then
     for u in $units; do
         [ -f "$here/contrib/$u" ] && cp -f "$here/contrib/$u" "$unit_dir/$u"
     done
@@ -85,15 +94,23 @@ case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *) echo "Note: $bin_dir is not on your PATH." ;;
 esac
+if [ "$os" = Darwin ]; then
+    svc_hint="coderag service install       # launchd agents: embed server + watcher"
+else
+    svc_hint="coderag service install       # systemd user units: embed server + watcher"
+fi
 cat <<EOF
 
 Next steps:
   coderag llama-install        # fetch llama.cpp's llama-server (the embedder)
   coderag embed-server --download-only   # fetch the embedding model
   cp "$here/contrib/config.example.toml" ~/.config/coderag/config.toml   # optional; edit as needed
-  systemctl --user enable --now coderag-embed.service coderag-watch.service
+  $svc_hint
   coderag mcp-install --list   # then: coderag mcp-install <client>
                                # (claude-code, codex, opencode, gemini-cli, agy, cursor, vscode, claude-desktop)
 The embed server picks a free port by itself and remembers it; nothing to configure.
 Update later with: coderag update
 EOF
+if [ "$os" = Darwin ]; then
+    echo "If macOS still blocks it (Gatekeeper), run: xattr -dr com.apple.quarantine <unpacked release dir>"
+fi

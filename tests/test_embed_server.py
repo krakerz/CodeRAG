@@ -1,10 +1,12 @@
 import os
 import stat
+import sys
 from pathlib import Path
 
 import httpx
 import pytest
 
+from coderag import embed_server
 from coderag.config import Config, EmbedServerConfig
 from coderag.embed_server import (
     EmbedServerError,
@@ -74,6 +76,38 @@ def test_resolve_model(tmp_path, monkeypatch):
     assert resolve_model("~/x.gguf", tmp_path / "d") == Path(tmp_path / "x.gguf")
 
 
+def test_lib_env_windows_is_empty(tmp_path):
+    (tmp_path / "ggml.dll").write_text("")
+    assert lib_env(tmp_path / "llama-server.exe", {}, "win32") == {}
+
+
+def test_run_uses_child_process_on_windows(tmp_path, monkeypatch):
+    exe = _exe(tmp_path / "llama-server")
+    (tmp_path / "d" / "models").mkdir(parents=True)
+    (tmp_path / "d" / "models" / "m.gguf").write_text("x")
+    cfg = Config(data_dir=tmp_path / "d")
+    cfg.embed.server.binary, cfg.embed.server.model_file = str(exe), "m.gguf"
+    cfg.embed.server.port = 31999
+    seen = {}
+
+    class FakeProc:
+        def wait(self, timeout=None):
+            return 7
+
+    def fake_popen(argv, **kw):
+        seen["argv"] = argv
+        return FakeProc()
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(embed_server.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(embed_server.osutil, "kill_with_parent", lambda p: None)
+    monkeypatch.setattr(embed_server.osutil, "no_window_flags", lambda: 0x08000000)
+    monkeypatch.setattr(os, "execvpe", lambda *a: pytest.fail("execvpe must not run on Windows"))
+    assert run(cfg) == 7
+    assert seen["argv"][0] == str(exe)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_lib_env(tmp_path):
     exe = _exe(tmp_path / "llama-server")
     assert lib_env(exe, {}, "linux") == {}
@@ -124,6 +158,7 @@ def test_run_missing_binary_exits_2(tmp_path, monkeypatch, capsys):
     assert "embed.server.binary" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_run_print_cmd(tmp_path, monkeypatch, capsys):
     exe = _exe(tmp_path / "llama-server")
     (tmp_path / "libggml.so").write_text("")

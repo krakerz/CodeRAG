@@ -1,4 +1,5 @@
-# PyInstaller spec: onedir build of the `coderag` CLI (dist/coderag/coderag + _internal/).
+# PyInstaller spec: onedir build of the `coderag` CLI (dist/coderag/coderag[.exe] + _internal/).
+# Windows also gets a windowless coderag-svc.exe for the background services.
 # Run through packaging/build.sh; needs the `build` dependency group.
 import sys
 import tomllib
@@ -46,5 +47,10 @@ a = Analysis(
     excludes=["tkinter", "pytest", "pip", "setuptools"],
 )
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="coderag", console=True)
-coll = COLLECT(exe, a.binaries, a.datas, name="coderag")
+# Python's default Windows encoding is the ANSI code page; the CLI prints and reads UTF-8.
+options = [("X utf8_mode=1", None, "OPTION")] if sys.platform == "win32" else []
+exes = [EXE(pyz, a.scripts, options, exclude_binaries=True, name="coderag", console=True)]
+if sys.platform == "win32":
+    # Same code, no console: Task Scheduler starts it without a window (logs go to files).
+    exes.append(EXE(pyz, a.scripts, options, exclude_binaries=True, name="coderag-svc", console=False))
+coll = COLLECT(*exes, a.binaries, a.datas, name="coderag")

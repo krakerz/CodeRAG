@@ -31,7 +31,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TREE: ${{ steps.tree.outputs.tree }}
-          NEEDED: build-linux
+          NEEDED: build-linux build-macos build-windows
         run: |
           repo="repos/$GITHUB_REPOSITORY"
           first="${NEEDED%% *}"
@@ -62,6 +62,8 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-build.yml
+    with:
+      save-cache: true
 
   release:
     needs: [find-build, build]
@@ -96,7 +98,8 @@ jobs:
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id != ''
         uses: actions/download-artifact@v8
         with:
-          name: build-linux-${{ needs.find-build.outputs.tree }}
+          pattern: build-*-${{ needs.find-build.outputs.tree }}
+          merge-multiple: true
           path: dist
           run-id: ${{ needs.find-build.outputs.run-id }}
           github-token: ${{ github.token }}
@@ -105,15 +108,22 @@ jobs:
         if: steps.tag.outputs.exists == 'false' && needs.find-build.outputs.run-id == ''
         uses: actions/download-artifact@v8
         with:
-          name: build-linux-${{ needs.find-build.outputs.tree }}
+          pattern: build-*-${{ needs.find-build.outputs.tree }}
+          merge-multiple: true
           path: dist
 
-      - name: Check the bundle is there and matches its checksum
+      - name: Check the bundles are there and match their checksums
         if: steps.tag.outputs.exists == 'false'
         run: |
           cd dist
-          test -f "coderag-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz"
-          sha256sum -c "coderag-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256"
+          v="${{ steps.version.outputs.version }}"
+          n=0
+          for f in coderag-$v-*.tar.gz coderag-$v-*.zip; do
+            [ -f "$f" ] || continue
+            sha256sum -c "$f.sha256"
+            n=$((n + 1))
+          done
+          [ "$n" -eq 3 ] || { echo "expected 3 archives (linux, macos, windows), found $n"; exit 1; }
 
       - name: Extract changelog section
         if: steps.tag.outputs.exists == 'false'
@@ -135,5 +145,21 @@ jobs:
           name: ${{ steps.version.outputs.version }}
           body_path: release-notes.md
           files: |
-            dist/coderag-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
-            dist/coderag-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz.sha256
+            dist/coderag-${{ steps.version.outputs.version }}-*
+
+  # PRs only restore main's cache. When main reused a PR build it compiled nothing, so
+  # refresh the uv cache here, after the release, and per OS only if its marker is missing
+  # (uv.lock or Python changed). Tests only: the build job uses the same uv cache key.
+  warm-cache:
+    needs: [find-build, release]
+    # !cancelled(): `build` is skipped on this path, which would skip this job too
+    if: ${{ !cancelled() && needs.find-build.outputs.run-id != '' && needs.release.result == 'success' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build.yml
+    with:
+      build: false
+      full: true
+      save-cache: true
+      upload: false
+      skip-if-cached: true

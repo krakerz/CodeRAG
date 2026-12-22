@@ -1,6 +1,8 @@
 import io
 import subprocess
+import sys
 import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -22,6 +24,13 @@ NAMES = [
     f"llama-{TAG}-bin-ubuntu-vulkan-x64.tar.gz",
     f"llama-{TAG}-bin-ubuntu-x64.tar.gz",
     f"llama-{TAG}-bin-win-cpu-x64.zip",
+    f"llama-{TAG}-bin-win-cpu-arm64.zip",
+    f"llama-{TAG}-bin-win-vulkan-x64.zip",
+    f"llama-{TAG}-bin-win-cuda-12.4-x64.zip",
+    f"llama-{TAG}-bin-win-cuda-13.5-x64.zip",
+    f"llama-{TAG}-bin-win-rocm-10.0-x64.zip",
+    "cudart-llama-bin-win-cuda-12.4-x64.zip",
+    "cudart-llama-bin-win-cuda-13.5-x64.zip",
     f"llama-{TAG}-ui.tar.gz",
 ]
 ASSETS = [{"name": n, "browser_download_url": f"https://dl.test/{n}"} for n in NAMES]
@@ -42,13 +51,37 @@ def test_asset_selection():
     assert pick("vulkan", "darwin", "x86_64") == f"llama-{TAG}-bin-macos-x64.tar.gz"
 
 
+def test_asset_selection_windows():
+    assert pick("vulkan", "win32", "AMD64") == f"llama-{TAG}-bin-win-vulkan-x64.zip"
+    assert pick("cpu", "win32", "AMD64") == f"llama-{TAG}-bin-win-cpu-x64.zip"
+    assert pick("cpu", "win32", "ARM64") == f"llama-{TAG}-bin-win-cpu-arm64.zip"
+    assert pick("cuda", "win32", "AMD64") == f"llama-{TAG}-bin-win-cuda-13.5-x64.zip"
+    assert pick("rocm", "win32", "AMD64") == f"llama-{TAG}-bin-win-rocm-10.0-x64.zip"
+
+
+def test_select_cudart_matches_toolkit_version():
+    for ver in ("12.4", "13.5"):
+        chosen = f"llama-{TAG}-bin-win-cuda-{ver}-x64.zip"
+        assert (
+            li.select_cudart(ASSETS, chosen)["name"] == f"cudart-llama-bin-win-cuda-{ver}-x64.zip"
+        )
+    assert li.select_cudart(ASSETS, f"llama-{TAG}-bin-win-vulkan-x64.zip") is None
+    assert li.select_cudart(ASSETS[:5], f"llama-{TAG}-bin-win-cuda-13.5-x64.zip") is None
+
+
+def test_build_from_source_refused_on_windows(monkeypatch):
+    monkeypatch.setattr(li.sys, "platform", "win32")
+    with pytest.raises(li.InstallError, match="isn't supported on Windows"):
+        li.build_from_source(Path("x"), "cpu")
+
+
 def test_asset_selection_errors():
     with pytest.raises(li.InstallError, match="no rocm build"):
         li.select_asset(ASSETS[:5], "rocm", "linux", "x86_64")
     with pytest.raises(li.InstallError, match="architecture"):
         pick("cpu", machine="riscv64")
     with pytest.raises(li.InstallError, match="--from-source"):
-        pick("cpu", "win32")
+        pick("cpu", "freebsd14")
 
 
 def test_detect_backend(monkeypatch):
@@ -146,6 +179,7 @@ def test_zip_extraction_and_traversal_guard(tmp_path):
     assert not (tmp_path / "escape").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_verify_runs_version(tmp_path):
     exe = tmp_path / "llama-server"
     exe.write_text("#!/bin/sh\necho 'version: 9999 (abc)' >&2\n")
@@ -225,9 +259,16 @@ def test_set_server_binary():
     assert out == '[embed.server]\nbinary = "/n"\nport = 1\n'
 
 
+def test_set_server_binary_windows_path_round_trips():
+    path = "C:\\Users\\me\\llama.cpp\\llama-server.exe"
+    for src in ("", "[embed.server]\nport = 1\n", '[embed.server]\nbinary = "old"\n'):
+        out = tomllib.loads(li.set_server_binary(src, path))
+        assert out["embed"]["server"]["binary"] == path
+
+
 def test_report_binary_prints_or_writes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(li.shutil, "which", lambda n: None)
-    monkeypatch.setattr(li, "DEFAULT_PREFIX", str(tmp_path / "default"))
+    monkeypatch.setattr(li, "default_prefix", lambda: tmp_path / "default")
     cfg = tmp_path / "cfg" / "config.toml"
     other = tmp_path / "other" / "llama-server"
     other.parent.mkdir()

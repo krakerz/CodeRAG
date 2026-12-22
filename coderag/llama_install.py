@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes.util
+import json
 import os
 import platform
 import re
@@ -17,6 +18,7 @@ from typing import Any
 
 import httpx
 
+from coderag import paths
 from coderag.config import config_path
 
 DEFAULT_PREFIX = "~/.local/opt/llama.cpp"
@@ -41,11 +43,15 @@ class InstallError(RuntimeError):
 
 
 def default_prefix() -> Path:
-    return Path(DEFAULT_PREFIX).expanduser()
+    return paths.llama_prefix()
+
+
+def _shown_prefix() -> str:
+    return str(default_prefix()) if sys.platform == "win32" else DEFAULT_PREFIX
 
 
 def default_install_binary() -> Path:
-    return default_prefix() / "llama-server"
+    return default_prefix() / paths.exe_name("llama-server")
 
 
 def detect_backend(system: str | None = None) -> str:
@@ -53,6 +59,8 @@ def detect_backend(system: str | None = None) -> str:
     system = system or sys.platform
     if system == "darwin":
         return "cpu"
+    if system == "win32":
+        return "vulkan" if ctypes.util.find_library("vulkan-1") else "cpu"
     if shutil.which("vulkaninfo") or ctypes.util.find_library("vulkan"):
         return "vulkan"
     return "cpu"
@@ -86,6 +94,12 @@ def select_asset(
             if backend == "cpu"
             else re.compile(rf"^ubuntu-{backend}(?:-[\d.]+)?-{arch}$")
         )
+    elif system == "win32":
+        want = (
+            re.compile(rf"^win-cpu-{arch}$")
+            if backend == "cpu"
+            else re.compile(rf"^win-{backend}(?:-[\d.]+)?-{arch}$")
+        )
     else:
         raise InstallError(
             f"no prebuilt download for {system}; use --from-source or get llama.cpp yourself"
@@ -100,10 +114,18 @@ def select_asset(
     return max(matches, key=lambda t: t[0])[1]
 
 
-def find_release(
+def select_cudart(assets: Sequence[dict[str, Any]], chosen_name: str) -> dict[str, Any] | None:
+    """The CUDA runtime DLL bundle matching the toolkit version of the chosen win-cuda build."""
+    m = re.search(r"-bin-win-cuda-([\d.]+)-(\w+)\.zip$", chosen_name)
+    if not m:
+        return None
+    want = f"cudart-llama-bin-win-cuda-{m[1]}-{m[2]}.zip"
+    return next((a for a in assets if a.get("name") == want), None)
+
+
+def _find(
     client: httpx.Client, backend: str, system: str, machine: str
-) -> tuple[str, dict[str, Any]]:
-    """(tag, asset) of the newest non-draft release that has a matching build."""
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     try:
         r = client.get(RELEASES_URL, headers={"Accept": "application/vnd.github+json"})
         r.raise_for_status()
@@ -115,10 +137,19 @@ def find_release(
         if rel.get("draft"):
             continue
         try:
-            return rel["tag_name"], select_asset(rel.get("assets", []), backend, system, machine)
+            assets = rel.get("assets", [])
+            return rel["tag_name"], select_asset(assets, backend, system, machine), assets
         except InstallError as e:
             last = e
     raise last or InstallError("no llama.cpp releases found")
+
+
+def find_release(
+    client: httpx.Client, backend: str, system: str, machine: str
+) -> tuple[str, dict[str, Any]]:
+    """(tag, asset) of the newest non-draft release that has a matching build."""
+    tag, asset, _ = _find(client, backend, system, machine)
+    return tag, asset
 
 
 def download(client: httpx.Client, url: str, dest: Path) -> None:
@@ -155,7 +186,7 @@ def extract(archive: Path, dest: Path) -> None:
 
 
 def _find_server_dir(root: Path) -> Path:
-    for p in sorted(root.rglob("llama-server")):
+    for p in sorted(root.rglob(paths.exe_name("llama-server"))):
         if p.is_file():
             return p.parent
     raise InstallError("llama-server is not in the downloaded archive")
@@ -176,8 +207,9 @@ def _place(src_dir: Path, prefix: Path) -> None:
 def verify(binary: Path, run: Runner = subprocess.run) -> str:
     """`llama-server --version` must succeed; returns its first output line."""
     env = {**os.environ}
-    var = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
-    env[var] = str(binary.parent) + (os.pathsep + env[var] if env.get(var) else "")
+    if sys.platform != "win32":  # Windows loads DLLs from the exe's folder
+        var = "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH"
+        env[var] = str(binary.parent) + (os.pathsep + env[var] if env.get(var) else "")
     try:
         r = run(
             [str(binary), "--version"],
@@ -208,7 +240,7 @@ def install_prebuilt(
     own = client is None
     client = client or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0, read=120.0))
     try:
-        tag, asset = find_release(client, backend, system, machine)
+        tag, asset, assets = _find(client, backend, system, machine)
         print(f"llama.cpp {tag}: {asset['name']}", file=sys.stderr)
         prefix.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=prefix.parent, prefix=".llama-install-") as tmp:
@@ -218,10 +250,20 @@ def install_prebuilt(
             out.mkdir()
             extract(archive, out)
             _place(_find_server_dir(out), prefix)
+            if system == "win32" and backend == "cuda":
+                if rt := select_cudart(assets, asset["name"]):
+                    rt_zip = Path(tmp) / rt["name"]
+                    download(client, rt["browser_download_url"], rt_zip)
+                    rt_out = Path(tmp) / "rt"
+                    rt_out.mkdir()
+                    extract(rt_zip, rt_out)
+                    _place(rt_out, prefix)
+                else:
+                    print("no matching CUDA runtime bundle in this release", file=sys.stderr)
     finally:
         if own:
             client.close()
-    return prefix / "llama-server"
+    return prefix / paths.exe_name("llama-server")
 
 
 def missing_build_tools(
@@ -282,8 +324,16 @@ def build_from_source(
     run: Runner = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
 ) -> Path:
+    if sys.platform == "win32":
+        raise InstallError(
+            "building llama.cpp from source isn't supported on Windows; use the prebuilt "
+            "download (the default), or LM Studio / Ollama as the embedder"
+        )
     if backend not in CMAKE_FLAGS and backend != "cpu":
         raise InstallError(f"unknown backend {backend!r}")
+    if sys.platform == "darwin" and backend != "cpu":
+        print("Metal is built in on macOS; building the default (cpu) variant", file=sys.stderr)
+        backend = "cpu"
     if missing := missing_build_tools(backend, which):
         raise InstallError(
             "cannot build llama.cpp, missing: "
@@ -318,12 +368,12 @@ def build_from_source(
                 target.symlink_to(os.readlink(f))
             else:
                 shutil.copy2(f, target)
-    return prefix / "llama-server"
+    return prefix / paths.exe_name("llama-server")
 
 
 def set_server_binary(text: str, binary: str) -> str:
     """`text` (a TOML config) with `[embed.server] binary` set; other content is untouched."""
-    line = f'binary = "{binary}"'
+    line = f"binary = {json.dumps(str(binary))}"
     lines = text.splitlines()
     start = next((i for i, ln in enumerate(lines) if ln.strip() == "[embed.server]"), None)
     if start is None:
@@ -349,7 +399,7 @@ def report_binary(binary: Path, *, write_config: bool, cfg_path: Path) -> None:
     if on_path is None and binary.resolve() == default_install_binary().resolve():
         print("coderag embed-server finds it there; no config change needed.")
         return
-    line = f'binary = "{binary}"'
+    line = f"binary = {json.dumps(str(binary))}"
     if not write_config:
         print(f"Add this to {cfg_path} under [embed.server] (or rerun with --write-config):")
         print(f"  {line}")
@@ -366,7 +416,11 @@ def add_parser(subparsers: Any) -> argparse.ArgumentParser:
     )
     p.add_argument("--from-source", action="store_true", help="build instead of downloading")
     p.add_argument("--backend", choices=BACKENDS, help="default: vulkan if available, else cpu")
-    p.add_argument("--prefix", type=Path, help=f"install directory (default {DEFAULT_PREFIX})")
+    p.add_argument(
+        "--prefix",
+        type=Path,
+        help=f"install directory (default {_shown_prefix()})",
+    )
     p.add_argument(
         "--write-config",
         action="store_true",

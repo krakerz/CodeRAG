@@ -15,7 +15,7 @@ def write(root: Path, rel: str, text: str | bytes = "x = 1\n") -> Path:
     if isinstance(text, bytes):
         p.write_bytes(text)
     else:
-        p.write_text(text)
+        p.write_bytes(text.encode())
     return p
 
 

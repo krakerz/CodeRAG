@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from coderag import paths
+
 SERVER_NAME = "coderag"
 
 
@@ -50,6 +52,8 @@ def _config_home() -> Path:
 def _app_support(name: str) -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / name
+    if sys.platform == "win32":
+        return paths.appdata() / name
     return _config_home() / name
 
 

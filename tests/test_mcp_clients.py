@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -225,3 +226,13 @@ def test_agy_prefers_existing_cli_config(scratch_home):
     assert data["mcpServers"]["qmd"] == {"command": "qmd"}
     assert data["mcpServers"]["coderag"] == {"command": CMD, "args": ["mcp"]}
     assert not (scratch_home / ".gemini" / "antigravity").exists()
+
+
+@pytest.mark.parametrize(
+    ("client", "rel"),
+    [("vscode", "Code/User/mcp.json"), ("claude-desktop", "Claude/claude_desktop_config.json")],
+)
+def test_windows_paths_use_appdata(client, rel, scratch_home, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert mc.install(client, CMD).target == str(tmp_path / "Roaming" / rel)

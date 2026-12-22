@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from coderag import paths
 from coderag.ports import read_port
 
 AUTO = "auto"
@@ -113,7 +114,7 @@ class EmbedConfig:
 @dataclass(slots=True)
 class Config:
     projects_root: Path = field(default_factory=lambda: Path("~/Projects").expanduser())
-    data_dir: Path = field(default_factory=lambda: Path("~/.local/share/coderag").expanduser())
+    data_dir: Path = field(default_factory=paths.data_dir)
     ignore_file: Path = field(
         default_factory=lambda: Path("~/Projects/.coderagignore").expanduser()
     )
@@ -122,7 +123,9 @@ class Config:
 
 
 def config_path() -> Path:
-    return Path(os.environ.get("CODERAG_CONFIG") or DEFAULT_CONFIG_PATH).expanduser()
+    if os.environ.get("CODERAG_CONFIG"):
+        return Path(os.environ["CODERAG_CONFIG"]).expanduser()
+    return paths.config_file()
 
 
 def load_config(path: Path | None = None) -> Config:
