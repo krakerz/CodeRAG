@@ -106,6 +106,6 @@ def test_case_changed_path_on_windows(monkeypatch):
     monkeypatch.setattr("sys.platform", "win32")
     monkeypatch.setattr("os.path.normcase", str.lower)
     assert _plan_at(Path("/Proj"), "/proj/app/a.py").reindex == {"app": {"a.py"}}
-    if os.name != "win32":  # WindowsPath compares case-insensitively on its own
+    if os.name != "nt":  # WindowsPath compares case-insensitively on its own
         monkeypatch.setattr("sys.platform", "linux")
         assert not _plan_at(Path("/Proj"), "/proj/app/a.py")

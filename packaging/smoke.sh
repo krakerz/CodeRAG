@@ -71,7 +71,7 @@ out=$("$bin" status)
 grep -q "no indexes" <<<"$out" || fail "status"
 
 step "index --no-embed"
-out=$("$bin" index demo --no-embed)
+out=$("$bin" index demo --no-embed 2>"$tmp/index.err") || { cat "$tmp/index.err" >&2; fail "index"; }
 echo "$out"
 grep -q "demo: 3 files" <<<"$out" || fail "index summary"
 
@@ -81,7 +81,22 @@ grep -q "demo" <<<"$out" || fail "status after index"
 plain_out=$("$bin" status --plain)
 grep -q "demo" <<<"$plain_out" || fail "status --plain after index"
 syms=$(sed -n 's/.*symbols \([0-9]*\).*/\1/p' <<<"$plain_out" | head -1)
-[ "${syms:-0}" -ge 4 ] || fail "expected >= 4 symbols, got '${syms:-}'"
+if [ "${syms:-0}" -lt 4 ]; then
+  # A grammar that fails to load is logged as a warning by the index command: show why.
+  echo "--- index stderr" >&2
+  cat "$tmp/index.err" >&2
+  internal="$(dirname "$bin")/_internal"
+  echo "--- bundled grammars: $internal/tslp" >&2
+  ls -lR "$internal/tslp" >&2 || true
+  lib=$(find "$internal/tslp" -name 'libtree_sitter_python*' ! -name '*.sha256' | head -1)
+  if [ -n "$lib" ] && command -v otool >/dev/null; then
+    echo "--- otool -L / codesign: $lib" >&2
+    otool -L "$lib" >&2 || true
+    codesign -dvv "$lib" >&2 || true
+    codesign --verify --verbose=4 "$lib" >&2 || true
+  fi
+  fail "expected >= 4 symbols, got '${syms:-}'"
+fi
 
 step "search"
 out=$("$bin" search frobnicate_widget)

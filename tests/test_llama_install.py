@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from coderag import llama_install as li
+from coderag import paths
 
 TAG = "b9999"
 NAMES = [
@@ -277,7 +278,8 @@ def test_report_binary_prints_or_writes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(li.shutil, "which", lambda n: None)
     monkeypatch.setattr(li, "default_prefix", lambda: tmp_path / "default")
     cfg = tmp_path / "cfg" / "config.toml"
-    other = tmp_path / "other" / "llama-server"
+    exe = paths.exe_name("llama-server")
+    other = tmp_path / "other" / exe
     other.parent.mkdir()
     other.write_text("")
     li.report_binary(other, write_config=False, cfg_path=cfg)
@@ -286,7 +288,7 @@ def test_report_binary_prints_or_writes(tmp_path, monkeypatch, capsys):
     assert line in out and not cfg.exists()
     li.report_binary(other, write_config=True, cfg_path=cfg)
     assert line in cfg.read_text()
-    default = tmp_path / "default" / "llama-server"
+    default = tmp_path / "default" / exe
     default.parent.mkdir()
     default.write_text("")
     li.report_binary(default, write_config=False, cfg_path=cfg)

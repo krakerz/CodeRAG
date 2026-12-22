@@ -26,8 +26,15 @@ version_file = root / "build" / "VERSION"
 version_file.parent.mkdir(exist_ok=True)
 version_file.write_text(version + "\n")
 
+# Grammar libraries go in as binaries, not datas: PyInstaller reclassifies Mach-O/ELF/PE datas
+# anyway, but stating it makes macOS process (rewrite, ad-hoc sign) them deliberately and keeps
+# the build log honest. Same destination dir, so the pack's cache layout is unchanged.
+libs = sorted((pack_dir / "libs").iterdir())
+grammar_libs = [(str(p), f"{dest}/libs") for p in libs if p.suffix != ".sha256"]
+grammar_sums = [(str(p), f"{dest}/libs") for p in libs if p.suffix == ".sha256"]
+
 datas = [
-    (str(pack_dir / "libs"), f"{dest}/libs"),
+    *grammar_sums,
     (str(pack_dir / "manifest.json"), dest),
     (str(version_file), "."),
 ]
@@ -38,7 +45,8 @@ a = Analysis(
     [str(root / "packaging" / "entry.py")],
     pathex=[str(root)],
     # sqlite_vec.load() dlopens vec0.so from the package directory; no hook collects it
-    binaries=[(str(p), "sqlite_vec") for p in Path(sqlite_vec.__file__).parent.glob("vec0.*")],
+    binaries=[(str(p), "sqlite_vec") for p in Path(sqlite_vec.__file__).parent.glob("vec0.*")]
+    + grammar_libs,
     datas=datas,
     hiddenimports=collect_submodules("coderag")
     # mcp.cli needs typer, an optional extra the app doesn't use

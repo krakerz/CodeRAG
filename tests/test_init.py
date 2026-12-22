@@ -38,7 +38,9 @@ def _root(tmp_path, name="code"):
 def test_fresh_config_written(home, conf, tmp_path):
     root = _root(tmp_path)
     assert cli.main(["init", "--projects-root", str(root)]) == 0
-    assert tomllib.loads(conf.read_text(encoding="utf-8"))["projects_root"] == str(root)
+    # stored with forward slashes (fine for TOML); compare as paths
+    stored = tomllib.loads(conf.read_text(encoding="utf-8"))["projects_root"]
+    assert Path(stored).expanduser() == root
     cfg = load_config()
     assert cfg.projects_root == root
     assert cfg.ignore_file == root / ".coderagignore"
@@ -69,7 +71,8 @@ def test_existing_config_keeps_everything_else(home, conf, tmp_path):
 def test_key_added_before_first_table(tmp_path):
     out = set_projects_root("# c\n[embed]\nbatch_size = 4\n", tmp_path)
     data = tomllib.loads(out)
-    assert data["projects_root"] == tmp_path.as_posix()
+    # tmp_path sits under the home dir on Windows, so it may be stored as `~/...`
+    assert Path(data["projects_root"]).expanduser() == tmp_path
     assert data["embed"] == {"batch_size": 4}
     assert out.startswith("# c\nprojects_root")
 
@@ -78,7 +81,7 @@ def test_key_in_table_is_not_touched(tmp_path):
     text = '[embed.server]\nprojects_root = "x"\n'
     out = set_projects_root(text, tmp_path)
     assert tomllib.loads(out)["embed"]["server"]["projects_root"] == "x"
-    assert tomllib.loads(out)["projects_root"] == tmp_path.as_posix()
+    assert Path(tomllib.loads(out)["projects_root"]).expanduser() == tmp_path
 
 
 def test_windows_style_path_round_trips():

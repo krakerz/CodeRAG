@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from bisect import bisect_right
@@ -21,6 +22,8 @@ OVERLAP_LINES = 3
 MAX_AVG_LINE = 200
 
 _local = threading.local()
+log = logging.getLogger(__name__)
+_warned: set[str] = set()  # grammars already reported, across threads
 
 
 @dataclass(slots=True)
@@ -46,7 +49,11 @@ def _parser(grammar: str) -> Parser | None:
     if grammar not in cache:
         try:
             cache[grammar] = Parser(tslp.get_language(grammar))
-        except Exception:  # grammar missing and not downloadable: caller falls back to windows
+        except Exception as e:  # grammar missing and not downloadable: caller falls back to windows
+            # Silent fallback hid a frozen-app grammar that never loaded; say so once per grammar.
+            if grammar not in _warned:
+                _warned.add(grammar)
+                log.warning("grammar %r not loaded (%s: %s)", grammar, type(e).__name__, e)
             cache[grammar] = None
     return cache[grammar]
 
