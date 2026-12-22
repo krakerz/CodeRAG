@@ -107,7 +107,7 @@ def test_no_repos_warns_but_writes(home, conf, tmp_path, capsys):
     empty = tmp_path / "empty"
     empty.mkdir()
     assert cli.main(["init", "--projects-root", str(empty)]) == 0
-    assert "no git repos" in capsys.readouterr().err
+    assert "no project folders" in capsys.readouterr().err
     assert load_config().projects_root == empty
 
 

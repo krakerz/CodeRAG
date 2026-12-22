@@ -24,6 +24,7 @@ from coderag.indexer import (
     IndexStats,
     discover_repos,
     index_repo,
+    prune_indexes,
 )
 from coderag.querylog import logged
 from coderag.search import Searcher, SearchError, SearchResult, format_result
@@ -37,6 +38,18 @@ from coderag.status_ui import (
 )
 from coderag.store import StoreError
 from coderag.version import __version__
+
+
+def _prune(args: argparse.Namespace) -> int:
+    cfg = load_config()
+    entries = prune_indexes(cfg, include_excluded=args.excluded, dry_run=args.dry_run)
+    if not entries:
+        print("nothing to prune")
+        return 0
+    verb = "would prune" if args.dry_run else "pruned"
+    for entry in entries:
+        print(f"{verb} {entry.name} ({entry.reason}): {entry.path.name}")
+    return 0
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -279,6 +292,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     mi.add_argument("--print", action="store_true", help="show the config, write nothing")
     mi.add_argument("--scope", choices=("user", "project"), default="user")
     sub.add_parser("watch", help="keep all indexes current (file events)")
+    pr = sub.add_parser("prune", help="remove indexes whose project folder no longer exists")
+    pr.add_argument(
+        "--excluded", action="store_true", help="also remove indexes excluded by the ignore file"
+    )
+    pr.add_argument(
+        "--dry-run", action="store_true", help="show what would be removed without deleting"
+    )
     st = sub.add_parser("status", help="show every index and whether the embed server answers")
     st_mode = st.add_mutually_exclusive_group()
     st_mode.add_argument("--plain", action="store_true", help="legacy tab-separated output")
@@ -359,6 +379,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             return _index(args)
         if args.command == "watch":
             return _watch()
+        if args.command == "prune":
+            return _prune(args)
         if args.command == "search":
             return _search(args)
         if args.command == "mcp":

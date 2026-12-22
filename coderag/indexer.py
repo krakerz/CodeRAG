@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -17,8 +18,8 @@ from coderag import osutil
 from coderag.chunker import chunk_file
 from coderag.config import Config
 from coderag.embed import Embedder, EmbedUnavailable
-from coderag.ignore import Ignorer, is_git_repo, looks_binary
-from coderag.store import Store, StoreError, open_store, slugify
+from coderag.ignore import Ignorer, looks_binary
+from coderag.store import Store, StoreError, open_store, read_index_meta, slugify
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +53,25 @@ class IndexStats:
     seconds: float = 0.0
 
 
+@dataclass(slots=True, frozen=True)
+class PruneEntry:
+    name: str
+    path: Path
+    reason: str
+
+
+def _is_under_root(repo: Path, root: Path) -> bool:
+    parent = repo.parent
+    real_root = root.resolve()
+    candidates = (root,) if real_root == root else (root, real_root)
+    if parent in candidates:
+        return True
+    if sys.platform == "win32":
+        norm_parent = os.path.normcase(str(parent))
+        return any(norm_parent == os.path.normcase(str(r)) for r in candidates)
+    return False
+
+
 def discover_repos(cfg: Config, ignorer: Ignorer | None = None) -> list[Path]:
     ignorer = ignorer or Ignorer(cfg)
     try:
@@ -61,7 +81,7 @@ def discover_repos(cfg: Config, ignorer: Ignorer | None = None) -> list[Path]:
     return [
         Path(e.path)
         for e in entries
-        if e.is_dir() and is_git_repo(Path(e.path)) and not ignorer.repo_excluded(e.name)
+        if e.is_dir() and not e.name.startswith(".") and not ignorer.repo_excluded(e.name)
     ]
 
 
@@ -95,6 +115,66 @@ def embed_text(path: str, start: int, end: int, symbol: str, text: str) -> str:
 def _remove_index(path: Path) -> None:
     for suffix in ("", "-wal", "-shm"):
         Path(str(path) + suffix).unlink(missing_ok=True)
+
+
+def prune_indexes(
+    cfg: Config,
+    *,
+    include_excluded: bool = False,
+    dry_run: bool = False,
+    wait: bool = True,
+    ignorer: Ignorer | None = None,
+    only_under_root: bool = False,
+) -> list[PruneEntry]:
+    if not cfg.data_dir.is_dir():
+        return []
+    ignorer = ignorer or Ignorer(cfg)
+    root_exists = cfg.projects_root.is_dir()
+    pruned: list[PruneEntry] = []
+    for p in sorted(cfg.data_dir.glob("*.sqlite")):
+        meta = read_index_meta(p)
+        raw = meta.get("repo_path")
+        if not raw:
+            continue
+        repo = Path(raw)
+        under_root = _is_under_root(repo, cfg.projects_root)
+        if only_under_root and not under_root:
+            continue
+        if under_root and not root_exists:
+            continue  # never wipe indexes when projects_root is missing or unmounted
+        if not repo.is_dir():
+            reason = "missing"
+        elif include_excluded and under_root and ignorer.repo_excluded(repo.name):
+            reason = "excluded"
+        else:
+            continue
+        if not dry_run:
+            try:
+                with repo_lock(cfg, repo, wait=wait):
+                    if reason == "missing" and repo.is_dir():
+                        continue
+                    _remove_index(p)
+            except IndexLocked:
+                log.info("%s: index busy, skipping prune", repo.name)
+                continue
+        pruned.append(PruneEntry(name=repo.name, path=p, reason=reason))
+    return pruned
+
+
+def remove_repo_index(cfg: Config, name: str, *, wait: bool = False) -> Path | None:
+    if not cfg.projects_root.is_dir():
+        return None
+    repo = cfg.projects_root / name
+    if repo.is_dir():
+        return None
+    path = index_path(cfg, repo)
+    if not path.exists():
+        return None
+    with repo_lock(cfg, repo, wait=wait):
+        if repo.is_dir():
+            return None
+        _remove_index(path)
+    return path
 
 
 def _forget(store: Store, rel: str, stats: IndexStats) -> None:
