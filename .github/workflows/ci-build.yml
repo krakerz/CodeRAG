@@ -105,13 +105,6 @@ jobs:
         run: |
           uv sync
           uv run pytest -q
-      - if: matrix.name != 'linux' && inputs.full && inputs.save-cache
-        run: touch .warm-marker
-      - if: matrix.name != 'linux' && inputs.full && inputs.save-cache
-        uses: actions/cache/save@v6
-        with:
-          path: .warm-marker
-          key: uv-warm-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
       - name: Build the standalone app
         run: packaging/build.sh
       - name: Smoke test (offline)

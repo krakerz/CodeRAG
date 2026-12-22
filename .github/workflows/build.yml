@@ -148,8 +148,9 @@ jobs:
             dist/coderag-${{ steps.version.outputs.version }}-*
 
   # PRs only restore main's cache. When main reused a PR build it compiled nothing, so
-  # refresh the uv cache here, after the release, and per OS only if its marker is missing
-  # (uv.lock or Python changed). Tests only: the build job uses the same uv cache key.
+  # refresh the uv cache here, after the release, and only if its marker is missing (uv.lock or
+  # Python changed). Linux only: macOS often has no free runner, which would turn a finished
+  # release red just to save a few downloads. macOS/Windows caches come from fallback builds.
   warm-cache:
     needs: [find-build, release]
     # !cancelled(): `build` is skipped on this path, which would skip this job too
@@ -159,7 +160,7 @@ jobs:
     uses: ./.github/workflows/ci-build.yml
     with:
       build: false
-      full: true
+      full: false
       save-cache: true
       upload: false
       skip-if-cached: true
