@@ -193,7 +193,7 @@ Optional config: copy `contrib/config.example.toml` to the config path above (or
 
 ### Projects root
 
-The projects root is the folder whose git repos `coderag index --all` indexes and `coderag watch` (and the watch service) monitors. It defaults to `~/Projects` (`%USERPROFILE%\Projects` on Windows).
+The projects root is the folder whose project folders (git and non-git, skipping hidden folders) `coderag index --all` indexes and `coderag watch` (and the watch service) monitors. It defaults to `~/Projects` (`%USERPROFILE%\Projects` on Windows).
 
 ```sh
 coderag init                              # asks for the folder (Enter keeps the default)
@@ -237,12 +237,13 @@ The embed server doesn't use a fixed port (8080 is often taken): with `embed.ser
 
 ### Indexing and watching
 
-Index repos (names under the projects root, or paths; `--all` for every git repo there):
+Index repos (names under the projects root, or paths; `--all` for every non-hidden folder there not excluded by `.coderagignore`):
 
 ```sh
 coderag index MyRepo              # incremental: only changed files are re-chunked
 coderag index MyRepo --fresh      # drop the index and rebuild (needed after changing the model)
 coderag index --all --no-embed    # keyword index only, no embedder needed
+coderag prune --dry-run           # show indexes for removed folders (add --excluded for ignored)
 coderag status
 ```
 
@@ -295,7 +296,7 @@ MyRepo/generated/
 **/fixtures/
 ```
 
-`coderag watch` picks up edits to `.coderagignore` automatically and rescans active repos, removing newly ignored files from their indexes. Excluding a repo that was already indexed stops future indexing, but leaves its existing `<data_dir>/<repo>.sqlite` file on disk; delete that `.sqlite` file to remove it from search results.
+`coderag watch` picks up edits to `.coderagignore` automatically and rescans active repos, removing newly ignored files from their indexes, and auto-prunes indexes for removed folders (live and on startup). Excluding a repo that was already indexed stops future indexing, but leaves its existing `<data_dir>/<repo>.sqlite` file on disk; run `coderag prune --excluded` to remove it from search results.
 
 ### Searching
 

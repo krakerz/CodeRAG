@@ -1,4 +1,5 @@
 import os
+import shutil
 import threading
 import time
 
@@ -13,6 +14,8 @@ from coderag.indexer import (
     embed_text,
     index_paths,
     index_repo,
+    prune_indexes,
+    remove_repo_index,
     repo_lock,
 )
 from coderag.store import open_store
@@ -42,10 +45,12 @@ def test_discover_repos(cfg):
     (cfg.projects_root / "three").mkdir()
     (cfg.projects_root / "three" / ".git").write_text("gitdir: elsewhere\n")  # worktree file
     (cfg.projects_root / "notrepo").mkdir()
+    (cfg.projects_root / ".hidden").mkdir()
+    (cfg.projects_root / "plain.txt").write_text("file\n")
     git_init(cfg.projects_root / "hiiboss-selly")
     cfg.ignore_file.write_text("/hiiboss-selly/\n")
     names = [p.name for p in discover_repos(cfg)]
-    assert names == ["one", "three", "two"]
+    assert names == ["notrepo", "one", "three", "two"]
 
 
 def test_full_index_then_incremental(cfg, repo):
@@ -206,3 +211,114 @@ def test_index_paths(cfg, repo, embedder):
     assert paths == {"a.py", "new.py"}
     n = rows(cfg, repo, "SELECT count(*) FROM chunks")[0][0]
     assert rows(cfg, repo, "SELECT count(*) FROM chunk_vec")[0][0] == n
+
+
+def test_prune_indexes_missing_and_excluded(cfg, tmp_path):
+    gone = cfg.projects_root / "gone"
+    gone.mkdir()
+    write(gone, "a.py", PY)
+    index_repo(cfg, gone, embed=False)
+    shutil.rmtree(gone)
+
+    excluded = cfg.projects_root / "secret"
+    excluded.mkdir()
+    write(excluded, "a.py", PY)
+    index_repo(cfg, excluded, embed=False)
+    cfg.ignore_file.write_text("/secret/\n")
+
+    outside = tmp_path / "elsewhere" / "ext"
+    outside.mkdir(parents=True)
+    write(outside, "a.py", PY)
+    index_repo(cfg, outside, embed=False)
+    shutil.rmtree(outside)
+
+    # An index without repo_path metadata is left untouched.
+    with open_store("nometa", cfg.data_dir):
+        pass
+
+    dry = prune_indexes(cfg, dry_run=True)
+    assert [(e.name, e.reason) for e in dry] == [("ext", "missing"), ("gone", "missing")]
+    assert indexer.index_path(cfg, gone).exists()
+    assert indexer.index_path(cfg, outside).exists()
+
+    # only_under_root keeps missing repos indexed outside projects_root.
+    under = prune_indexes(cfg, only_under_root=True)
+    assert [(e.name, e.reason) for e in under] == [("gone", "missing")]
+    assert not indexer.index_path(cfg, gone).exists()
+    assert indexer.index_path(cfg, outside).exists()
+    assert indexer.index_path(cfg, excluded).exists()
+    assert (cfg.data_dir / "nometa.sqlite").exists()
+
+    # include_excluded=True prunes excluded repos under root; outside missing is also pruned.
+    both = prune_indexes(cfg, include_excluded=True)
+    assert [(e.name, e.reason) for e in both] == [("ext", "missing"), ("secret", "excluded")]
+    assert not indexer.index_path(cfg, excluded).exists()
+    assert not indexer.index_path(cfg, outside).exists()
+    assert (cfg.data_dir / "nometa.sqlite").exists()
+
+
+def test_prune_indexes_skips_when_root_missing(cfg):
+    app = cfg.projects_root / "app"
+    app.mkdir()
+    write(app, "a.py", PY)
+    index_repo(cfg, app, embed=False)
+    shutil.rmtree(cfg.projects_root)
+    assert prune_indexes(cfg) == []
+    assert indexer.index_path(cfg, app).exists()
+
+
+def test_prune_indexes_skips_locked(cfg):
+    gone = cfg.projects_root / "gone"
+    gone.mkdir()
+    write(gone, "a.py", PY)
+    index_repo(cfg, gone, embed=False)
+    shutil.rmtree(gone)
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with repo_lock(cfg, gone):
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    assert held.wait(5)
+    try:
+        assert prune_indexes(cfg, wait=False) == []
+        assert indexer.index_path(cfg, gone).exists()
+    finally:
+        release.set()
+        t.join()
+
+    pruned = prune_indexes(cfg, wait=False)
+    assert [e.name for e in pruned] == ["gone"]
+    assert not indexer.index_path(cfg, gone).exists()
+
+
+def test_remove_repo_index(cfg):
+    app = cfg.projects_root / "app"
+    app.mkdir()
+    write(app, "a.py", PY)
+    index_repo(cfg, app, embed=False)
+
+    # Existing directory is never removed.
+    assert remove_repo_index(cfg, "app") is None
+    assert indexer.index_path(cfg, app).exists()
+
+    # Missing directory removes the index.
+    shutil.rmtree(app)
+    removed = remove_repo_index(cfg, "app")
+    assert removed == indexer.index_path(cfg, app)
+    assert not removed.exists()
+    assert remove_repo_index(cfg, "app") is None
+
+    # Missing projects_root returns None without deleting.
+    other = cfg.projects_root / "other"
+    other.mkdir()
+    write(other, "a.py", PY)
+    index_repo(cfg, other, embed=False)
+    shutil.rmtree(cfg.projects_root)
+    assert remove_repo_index(cfg, "other") is None
+    assert indexer.index_path(cfg, other).exists()

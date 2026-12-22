@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from coderag.config import Config, ConfigError, config_path, load_config
-from coderag.ignore import is_git_repo
 
 KEY = "projects_root"
 
@@ -75,12 +74,12 @@ def run(args: argparse.Namespace) -> int:
             )
             return 2
     try:
-        has_repo = any(is_git_repo(p) for p in root.iterdir() if p.is_dir())
+        has_repo = any(p.is_dir() and not p.name.startswith(".") for p in root.iterdir())
     except OSError as e:
         print(f"coderag init: cannot read {root}: {e}", file=sys.stderr)
         return 2
     if not has_repo:
-        print(f"warning: no git repos found directly under {root}", file=sys.stderr)
+        print(f"warning: no project folders found directly under {root}", file=sys.stderr)
     path = config_path()
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -116,12 +116,12 @@ def start_background(cfg: Config, *, timeout: float = CLI_TIMEOUT) -> Background
     return BackgroundCheck(cfg, timeout)
 
 
-def newer_version(cache: dict[str, Any], current: str = __version__) -> str | None:
+def newer_version(cache: dict[str, Any], current: str | None = None) -> str | None:
     latest = cache.get("latest")
     if not isinstance(latest, str):
         return None
     try:
-        return latest if parse_version(latest) > parse_version(current) else None
+        return latest if parse_version(latest) > parse_version(current or __version__) else None
     except UpdateError:
         return None
 

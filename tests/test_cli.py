@@ -147,3 +147,41 @@ def test_mcp_flags(monkeypatch):
     ]
     assert main(argv) == 0
     assert calls == ["stdio", ("127.0.0.1", 8184, []), ("172.17.0.1", 9, ["a", "b"])]
+
+
+def test_prune(tmp_path, monkeypatch, capsys):
+    import shutil
+
+    data = _cli_cfg(tmp_path, monkeypatch)
+    assert main(["prune"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing to prune"
+
+    assert main(["index", "app", "--no-embed"]) == 0
+    capsys.readouterr()
+
+    # Still exists: nothing to prune.
+    assert main(["prune"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing to prune"
+
+    # Remove folder: dry-run reports it without deleting, real run deletes it.
+    shutil.rmtree(tmp_path / "projects" / "app")
+    assert main(["prune", "--dry-run"]) == 0
+    assert "would prune app (missing): app.sqlite" in capsys.readouterr().out
+    assert (data / "app.sqlite").exists()
+
+    assert main(["prune"]) == 0
+    assert "pruned app (missing): app.sqlite" in capsys.readouterr().out
+    assert not (data / "app.sqlite").exists()
+
+    # Excluded index is kept unless --excluded is passed.
+    extra = tmp_path / "projects" / "extra"
+    extra.mkdir()
+    (extra / "a.py").write_text("def x():\n    return 1\n")
+    assert main(["index", "extra", "--no-embed"]) == 0
+    capsys.readouterr()
+    (tmp_path / "projects" / ".coderagignore").write_text("/hiiboss-selly/\n/extra/\n")
+    assert main(["prune"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing to prune"
+    assert main(["prune", "--excluded"]) == 0
+    assert "pruned extra (excluded): extra.sqlite" in capsys.readouterr().out
+    assert not (data / "extra.sqlite").exists()

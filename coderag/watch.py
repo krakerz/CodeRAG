@@ -17,7 +17,7 @@ from watchfiles import Change, watch
 from coderag import updatecheck
 from coderag.config import Config
 from coderag.embed import Embedder
-from coderag.ignore import Ignorer, is_git_repo
+from coderag.ignore import Ignorer
 from coderag.indexer import (
     IndexLocked,
     IndexStats,
@@ -25,6 +25,8 @@ from coderag.indexer import (
     embed_repo,
     index_paths,
     index_repo,
+    prune_indexes,
+    remove_repo_index,
 )
 
 log = logging.getLogger(__name__)
@@ -76,7 +78,7 @@ def plan_events(
     root: Path,
     known: set[str],
     *,
-    has_git: Callable[[str], bool],
+    is_dir: Callable[[str], bool],
     excluded: Callable[[str], bool],
     ignored: Callable[[str, str], bool],
     ignore_file: Path | None = None,
@@ -101,15 +103,16 @@ def plan_events(
             elif (
                 name not in known
                 and change is not Change.deleted
+                and not name.startswith(".")
                 and not excluded(name)
-                and has_git(name)
+                and is_dir(name)
             ):
                 plan.new_repos.add(name)
             continue
-        if excluded(name):
+        if name.startswith(".") or excluded(name):
             continue
         if name not in known:
-            if has_git(name):
+            if is_dir(name):
                 plan.new_repos.add(name)
             continue
         rel = "/".join(parts[1:])
@@ -118,8 +121,9 @@ def plan_events(
         if parts[-1] == ".gitignore":
             plan.rescan.add(name)
         plan.reindex.setdefault(name, set()).add(rel)
-    # A rescan covers its repo's individual paths; a new repo is indexed whole.
-    for name in plan.rescan | plan.new_repos:
+    # A rescan covers its repo's individual paths; a new repo is indexed whole; removed drops both.
+    plan.rescan -= plan.removed_repos
+    for name in plan.rescan | plan.new_repos | plan.removed_repos:
         plan.reindex.pop(name, None)
     return plan
 
@@ -136,10 +140,12 @@ def make_filter(cfg: Config, ignorer: Ignorer) -> Callable[[Change, str], bool]:
         parts = _rel_parts(path, roots)
         if parts is None:
             return False
+        if not parts:
+            return True
+        if parts[0].startswith("."):
+            return False
         if len(parts) <= 1:
             return True
-        if len(parts) == 2 and parts[1] == ".git":
-            return True  # a `.git` appearing marks a new repo
         if ignorer.repo_excluded(parts[0]):
             return False
         return not ignorer.is_ignored(root / parts[0], "/".join(parts[1:]), is_dir=path.is_dir())
@@ -174,6 +180,17 @@ class Watcher:
 
     def catch_up(self) -> None:
         """Keyword phase for every repo first, then embeddings, so search works early."""
+        if self.cfg.projects_root.is_dir():
+            for entry in prune_indexes(
+                self.cfg,
+                include_excluded=False,
+                only_under_root=True,
+                wait=False,
+                ignorer=self.ignorer,
+            ):
+                self.pending.pop(entry.name, None)
+                self.retry.discard(entry.name)
+                log.info("%s: directory missing, index pruned", entry.name)
         repos = discover_repos(self.cfg, self.ignorer)
         self.repos = {r.name: r for r in repos}
         for repo in repos:
@@ -223,9 +240,19 @@ class Watcher:
     def apply(self, plan: Plan) -> None:
         if plan.rescan_all:
             self.catch_up()
-        for name in plan.removed_repos:
-            log.info("%s: directory removed, index left in place", name)
+        for name in sorted(plan.removed_repos):
             self.repos.pop(name, None)
+            self.pending.pop(name, None)
+            self.retry.discard(name)
+            try:
+                removed = remove_repo_index(self.cfg, name, wait=False)
+            except IndexLocked:
+                log.info("%s: directory removed, index busy; will prune on next scan", name)
+            except Exception:
+                log.exception("%s: prune failed", name)
+            else:
+                if removed is not None:
+                    log.info("%s: directory removed, index pruned", name)
         for name in sorted(plan.new_repos):
             repo = self.cfg.projects_root / name
             self.repos[name] = repo
@@ -257,7 +284,7 @@ class Watcher:
             changes,
             root,
             set(self.repos),
-            has_git=lambda n: is_git_repo(root / n),
+            is_dir=lambda n: (root / n).is_dir(),
             excluded=self.ignorer.repo_excluded,
             ignored=lambda n, rel: self.ignorer.is_ignored(root / n, rel),
             ignore_file=self.cfg.ignore_file,

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
+### Added
+- `coderag prune [--excluded] [--dry-run]` removes indexes whose project folder no longer exists (and optionally ignored repos)
+- `coderag watch` auto-prunes indexes for removed project folders on startup and when deleted live
+
+### Changed
+- Auto-discovery now indexes non-git folders under the projects root by default, skipping hidden folders and `.coderagignore` entries
+
 ## [0.8.0] - 2026-12-22
 
 ### Added
