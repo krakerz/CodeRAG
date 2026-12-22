@@ -111,6 +111,16 @@ class EmbedConfig:
         return [r for b in self.backends if (r := self.resolve(b, data_dir))]
 
 
+CHECK_MODES = ("daily", "weekly", "off")
+NOTIFY_MODES = ("cli", "desktop", "off")
+
+
+@dataclass(slots=True)
+class UpdateConfig:
+    check: str = "daily"
+    notify: str = "cli"
+
+
 @dataclass(slots=True)
 class Config:
     projects_root: Path = field(default_factory=lambda: Path("~/Projects").expanduser())
@@ -119,7 +129,10 @@ class Config:
         default_factory=lambda: Path("~/Projects/.coderagignore").expanduser()
     )
     max_file_bytes: int = 1024 * 1024
+    # Log every search to <data_dir>/query-log.jsonl for `coderag gain`.
+    query_log: bool = True
     embed: EmbedConfig = field(default_factory=EmbedConfig)
+    update: UpdateConfig = field(default_factory=UpdateConfig)
 
 
 def config_path() -> Path:
@@ -150,12 +163,21 @@ def parse_config(raw: dict[str, Any]) -> Config:
     if not isinstance(server_raw, dict):
         raise ConfigError("config key 'embed.server' must be a table")
     server_raw = dict(server_raw)
+    update_raw = raw.pop("update", {})
+    if not isinstance(update_raw, dict):
+        raise ConfigError("config key 'update' must be a table")
+    update_raw = dict(update_raw)
 
     cfg.projects_root = _path(raw, "projects_root", cfg.projects_root)
     cfg.data_dir = _path(raw, "data_dir", cfg.data_dir)
     # Unset: the ignore file lives in the projects root, so `coderag init` only has to set one key.
     cfg.ignore_file = _path(raw, "ignore_file", cfg.projects_root / ".coderagignore")
     cfg.max_file_bytes = _int(raw, "max_file_bytes", cfg.max_file_bytes)
+    if "query_log" in raw:
+        v = raw.pop("query_log")
+        if not isinstance(v, bool):
+            raise ConfigError("config key 'query_log' must be true or false")
+        cfg.query_log = v
     _no_unknown(raw, "")
 
     e = cfg.embed
@@ -205,6 +227,11 @@ def parse_config(raw: dict[str, Any]) -> Config:
         raise ConfigError("config key 'embed.server.extra_args' must be a list of strings")
     sv.extra_args = extra
     _no_unknown(server_raw, p)
+
+    u = cfg.update
+    u.check = _choice(update_raw, "check", u.check, CHECK_MODES, "update.")
+    u.notify = _choice(update_raw, "notify", u.notify, NOTIFY_MODES, "update.")
+    _no_unknown(update_raw, "update.")
     return cfg
 
 
@@ -242,6 +269,16 @@ def _str(
     v = t.pop(key, default)
     if not isinstance(v, str) or not (v or empty):
         raise ConfigError(f"config key '{prefix}{key}' must be a non-empty string")
+    return v
+
+
+def _choice(
+    t: dict[str, Any], key: str, default: str, choices: tuple[str, ...], prefix: str = ""
+) -> str:
+    v = t.pop(key, default)
+    if v not in choices:
+        opts = ", ".join(f'"{c}"' for c in choices)
+        raise ConfigError(f"config key '{prefix}{key}' must be one of {opts}")
     return v
 
 

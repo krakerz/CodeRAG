@@ -39,10 +39,12 @@ jobs:
   test:
     # Images pinned 2026-12. ubuntu-22.04 (glibc 2.35) is the oldest Linux runner still
     # offered, so the built app runs on older distros too. Move them when GitHub retires one.
+    # With `build`, the macOS/Windows tests run in that OS's build job instead: one runner per
+    # OS, since GitHub's macOS arm64 pool is short and unacquired jobs get cancelled after 15 min.
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.full && '["ubuntu-22.04","macos-15","windows-2025"]' || '["ubuntu-22.04"]') }}
+        os: ${{ fromJSON(inputs.full && !inputs.build && '["ubuntu-22.04","macos-15","windows-2025"]' || '["ubuntu-22.04"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -97,6 +99,12 @@ jobs:
           enable-cache: true
           save-cache: ${{ inputs.save-cache }}
           cache-dependency-glob: uv.lock
+      # Linux is tested in the test job; lint is the same on every OS, so it stays there too.
+      - name: Tests
+        if: matrix.name != 'linux' && inputs.full
+        run: |
+          uv sync
+          uv run pytest -q
       - name: Build the standalone app
         run: packaging/build.sh
       - name: Smoke test (offline)

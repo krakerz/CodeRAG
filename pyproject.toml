@@ -1,6 +1,6 @@
 [project]
 name = "coderag"
-version = "0.7.0"
+version = "0.8.0"
 description = "Local code RAG: per-repo SQLite index with tree-sitter chunks, FTS5 and sqlite-vec vectors."
 readme = "README.md"
 requires-python = ">=3.12"

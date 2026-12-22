@@ -11,7 +11,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from coderag import bench as bench_cmd
-from coderag import init_cmd, llama_install, osutil, paths
+from coderag import gain as gain_cmd
+from coderag import init_cmd, llama_install, osutil, paths, updatecheck
 from coderag import service as service_cmd
 from coderag import update as update_cmd
 from coderag.config import Config, ConfigError, load_config
@@ -24,7 +25,8 @@ from coderag.indexer import (
     discover_repos,
     index_repo,
 )
-from coderag.search import Searcher, SearchError, format_result
+from coderag.querylog import logged
+from coderag.search import Searcher, SearchError, SearchResult, format_result
 from coderag.status_ui import (
     SORT_FIELDS,
     collect_status_report,
@@ -152,25 +154,41 @@ def _search(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.WARNING, stream=sys.stderr, format="%(levelname)s %(message)s"
     )
-    with Searcher(load_config()) as searcher:
+    cfg = load_config()
+    with Searcher(cfg) as searcher:
+        runs = {
+            "def": ("code_def", searcher.find_definition),
+            "semantic": ("code_semantic", searcher.search_semantic),
+            "hybrid": ("code_hybrid", searcher.search_hybrid),
+            "lexical": ("code_search", searcher.search_lexical),
+        }
+        tool, fn = runs[args.mode]
+        notes: list[str] = []
+
+        def render(result: SearchResult) -> str:
+            if not args.json:
+                return format_result(result, args.mode)
+            if result.note:
+                notes.append(result.note)
+            return json.dumps([dataclasses.asdict(h) for h in result.hits], indent=2)
+
         try:
-            if args.mode == "def":
-                result = searcher.find_definition(args.query, args.repo, args.limit)
-            elif args.mode == "semantic":
-                result = searcher.search_semantic(args.query, args.repo, args.limit)
-            elif args.mode == "hybrid":
-                result = searcher.search_hybrid(args.query, args.repo, args.limit)
-            else:
-                result = searcher.search_lexical(args.query, args.repo, args.limit)
+            out = logged(
+                cfg,
+                source="cli",
+                tool=tool,
+                query=args.query,
+                repo=args.repo,
+                limit=args.limit,
+                run=lambda: fn(args.query, args.repo, args.limit),
+                render=render,
+            )
         except (SearchError, EmbedError) as e:
             print(f"coderag search: {e}", file=sys.stderr)
             return 1
-    if args.json:
-        print(json.dumps([dataclasses.asdict(h) for h in result.hits], indent=2))
-        if result.note:
-            print(result.note, file=sys.stderr)
-    else:
-        print(format_result(result, args.mode))
+    print(out)
+    for note in notes:
+        print(note, file=sys.stderr)
     return 0
 
 
@@ -286,7 +304,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     bench_cmd.add_parser(sub)
     service_cmd.add_parser(sub)
     init_cmd.add_parser(sub)
+    gain_cmd.add_parser(sub)
     args = parser.parse_args(argv)
+    if not updatecheck.wants_check(args):
+        return _dispatch(args)
+    check = _start_update_check()
+    try:
+        return _dispatch(args)
+    finally:
+        _finish_update_check(check, notice=updatecheck.wants_notice(args))
+
+
+def _start_update_check() -> updatecheck.BackgroundCheck | None:
+    try:
+        return updatecheck.start_background(load_config())
+    except ConfigError:
+        return None
+
+
+def _finish_update_check(check: updatecheck.BackgroundCheck | None, *, notice: bool) -> None:
+    if check is not None:
+        check.join()
+    if not notice or not sys.stderr.isatty():
+        return
+    try:
+        notice = updatecheck.cli_notice(load_config())
+    except ConfigError:
+        return
+    if notice:
+        print(notice, file=sys.stderr)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "init":
         return init_cmd.run(args)
     if args.command == "llama-install":
@@ -299,6 +348,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return bench_cmd.run(args)
     if args.command == "mcp-install":
         return _mcp_install(args)
+    if args.command == "gain":
+        return gain_cmd.run(args)
     try:
         if args.command == "embed-server":
             return run_embed_server(

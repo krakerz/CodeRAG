@@ -4,7 +4,7 @@ on:
     branches: [main]
     paths-ignore: [README.md, CHANGELOG.md, LICENSE, .gitignore]
   push:
-    branches: [dev] # tests on all 3 OS: no build, no artifact
+    branches: [dev] # quick Linux tests: no build, no artifact
   workflow_dispatch: # manual run: full matrix plus build
 concurrency:
   group: pr-check-${{ github.event.pull_request.number || github.ref }}
@@ -12,10 +12,11 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  # Linux/macOS/Windows tests on every dev push (free minutes on a public repo); PRs and manual
-  # runs also do the full release build, which uploads build-<os>-<tree> for build.yml to reuse.
+  # dev pushes test on Linux only: the PR run covers all 3 OS on the same commit, and a second
+  # macOS job often gets no runner and turns the PR red. PRs and manual runs test every OS and do
+  # the full release build, which uploads build-<os>-<tree> for build.yml to reuse.
   check:
     uses: ./.github/workflows/ci-build.yml
     with:
       build: ${{ github.event_name != 'push' }}
-      full: true
+      full: ${{ github.event_name != 'push' }}
