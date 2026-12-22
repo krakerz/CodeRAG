@@ -10,6 +10,7 @@ from coderag.config import (
     config_path,
     embed_api_key,
     load_config,
+    parse_config,
 )
 
 
@@ -212,3 +213,10 @@ def test_sleep_idle_seconds(tmp_path):
         p.write_text(f"[embed.server]\nsleep_idle_seconds = {bad}\n")
         with pytest.raises(ConfigError, match="embed.server.sleep_idle_seconds"):
             load_config(p)
+
+
+def test_query_log_switch():
+    assert parse_config({}).query_log is True
+    assert parse_config({"query_log": False}).query_log is False
+    with pytest.raises(ConfigError, match="query_log"):
+        parse_config({"query_log": "no"})

@@ -64,6 +64,7 @@ if (-not $onPath) {
 }
 
 Write-Host "Installed $(& "$root\coderag.exe" --version) to $root"
+Write-Host "Running MCP servers still use the old build: reconnect them (Claude Code: /mcp -> coderag -> reconnect, or restart the session)."
 $example = Join-Path $PSScriptRoot 'contrib\config.example.toml'
 Write-Host @"
 

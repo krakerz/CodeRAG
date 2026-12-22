@@ -133,6 +133,15 @@ claude mcp add coderag -- coderag mcp      # or: coderag mcp-install claude-code
 - On Windows the swap is file by file with a journal and rollback, because a running `coderag.exe` can't be replaced in place. If a file is still locked (an MCP client or the services are running), the update is rolled back and you are asked to close the clients or run `coderag service stop`. Leftover `*.coderag-old` files are removed on the next run.
 - Copies installed with `uv tool` or run from a checkout print the right command instead (`uv tool upgrade coderag` / `git pull` and `uv sync`).
 
+### Update notices
+
+A cached, non-blocking check tells you when a newer release exists (`<data_dir>/update-check.json`, never a draft or pre-release).
+
+- `coderag watch` checks at start and then when the cache is older than the interval. Other commands (`index`, `search`, `gain`, `status`) check in a background thread only on a terminal, wait at most 2 s at exit and show the result next time.
+- `coderag status` shows `update available: X (you have Y) — <how to update>` at the top. `index`, `search` and `gain` print the same line on stderr at most once a day per version, only on a terminal and never with `--json`.
+- `[update]` in the config: `check = "daily" | "weekly" | "off"`, `notify = "cli" | "desktop" | "off"`. `desktop` also makes `coderag watch` send one desktop notification per version (`notify-send` on Linux, `osascript` on macOS; skipped when missing).
+- Set `CODERAG_NO_UPDATE_CHECK=1` (or `CI`) to disable the check entirely.
+
 ## Building from source
 
 ```sh
@@ -303,6 +312,19 @@ coderag search slugify --json             # the hits as JSON
 ```
 
 `hybrid` falls back to keyword results (and says so) when the embed server is unreachable; `semantic` needs it. Indexes built with a different embedding model than the configured one are skipped for vector search.
+
+### Search statistics
+
+Every search (MCP tools and `coderag search`) appends one JSON line to `<data_dir>/query-log.jsonl` (query, repo, hit count, latency, returned size, size of the hit files); it rolls over to `query-log.1.jsonl` at 10 MB. Set `query_log = false` in `config.toml` to turn it off.
+
+```sh
+coderag gain                  # hit rate, per-tool and per-repo tables, daily graph, token estimate
+coderag gain --days 7 --repo MyRepo
+coderag gain --misses         # also list the top queries that found nothing
+coderag gain --json
+```
+
+The token figure is an estimate (characters / 4): what the hits returned versus reading the hit files whole.
 
 ### Embedder backends and fallback
 
@@ -505,7 +527,7 @@ Each hit is `<repo>/<path>:<line> [<kind> <symbol>] (lines a-b)` followed by the
 No. The release bundles Python, the tree-sitter grammars and sqlite-vec. Python 3.12+ and uv are only needed to build from source or to run from a checkout.
 
 **Does the built program download anything at runtime?**
-Not for the program itself. Network use is limited to `coderag llama-install`, `coderag update`, the first model download by `coderag embed-server` and the embedding requests to the configured servers.
+Not for the program itself. Network use is limited to `coderag llama-install`, `coderag update`, the daily update check (`[update] check = "off"` disables it), the first model download by `coderag embed-server` and the embedding requests to the configured servers.
 
 **Why is my index stale after I changed the embedding model?**
 Vectors are tied to the model named by `embed.model`. Rebuild the index with `coderag index <repo> --fresh`.

@@ -12,6 +12,7 @@ from coderag import osutil
 from coderag.config import Config
 from coderag.search import server_states
 from coderag.store import list_index_files, read_index_meta
+from coderag.updatecheck import update_notice
 from coderag.version import __version__
 
 SORT_FIELDS = ("name", "size", "vectors", "pending", "indexed")
@@ -49,6 +50,7 @@ class StatusReport:
     embed_port: int | None
     backends: list[tuple[str, str, str]]
     repos: list[RepoRow]
+    update_notice: str | None = None
 
 
 def _opt_int(value: str | None) -> int | None:
@@ -131,6 +133,7 @@ def collect_status_report(
         embed_port=cfg.embed.server_port(cfg.data_dir),
         backends=backends,
         repos=sort_repos(repos, sort_by),
+        update_notice=update_notice(cfg),
     )
 
 
@@ -486,11 +489,17 @@ def render_status_tui(
             total_bytes=total_bytes,
         ),
     ]
-    return "\n\n".join("\n".join(sec) for sec in sections)
+    out = "\n\n".join("\n".join(sec) for sec in sections)
+    return (
+        f"{_paint(report.update_notice, _YELLOW, color=color)}\n{out}"
+        if report.update_notice
+        else out
+    )
 
 
 def render_status_plain(report: StatusReport) -> str:
-    lines = [f"data dir: {report.data_dir}"]
+    lines = [report.update_notice] if report.update_notice else []
+    lines.append(f"data dir: {report.data_dir}")
     if not report.repos:
         lines.append("no indexes")
     for r in report.repos:
@@ -517,7 +526,7 @@ def render_status_plain(report: StatusReport) -> str:
 
 
 def render_status_json(report: StatusReport) -> str:
-    payload = {
+    payload: dict = {
         "version": report.version,
         "data_dir": str(report.data_dir),
         "embed_port": report.embed_port,
@@ -552,4 +561,6 @@ def render_status_json(report: StatusReport) -> str:
             for r in report.repos
         ],
     }
+    if report.update_notice:
+        payload["update_notice"] = report.update_notice
     return json.dumps(payload, indent=2)

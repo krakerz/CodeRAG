@@ -14,6 +14,7 @@ from pathlib import Path
 
 from watchfiles import Change, watch
 
+from coderag import updatecheck
 from coderag.config import Config
 from coderag.embed import Embedder
 from coderag.ignore import Ignorer, is_git_repo
@@ -294,6 +295,7 @@ def run(cfg: Config) -> int:
         sigs.append(signal.SIGBREAK)
     for sig in sigs:
         signal.signal(sig, lambda *_: stop.set())
+    updatecheck.start_watch_thread(cfg, stop)
     with Embedder(cfg.embed, data_dir=cfg.data_dir) as embedder:
         Watcher(cfg, embedder, stop).run()
     return 0

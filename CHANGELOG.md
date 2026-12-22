@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
+### Added
+- Every search (MCP tools and `coderag search`) is logged to `query-log.jsonl` in the data dir; `query_log = false` turns it off
+- `coderag gain [--days N] [--repo R] [--misses] [--json]` shows the hit rate, per-tool and per-repo tables, a daily hit/miss graph and the estimated token savings
+- Non-blocking daily update check: `coderag status` shows `update available: X (you have Y)` with how to update, and `index`, `search` and `gain` print it on a terminal once a day per version
+- `coderag watch` checks in the background and, with `notify = "desktop"`, sends one desktop notification per new version
+- `[update]` config: `check = "daily" | "weekly" | "off"`, `notify = "cli" | "desktop" | "off"`; `CODERAG_NO_UPDATE_CHECK` or `CI` disables the check
+
+### Changed
+- `coderag update` and `install.sh` say that running MCP servers need a reconnect, and on Linux list the stale `coderag mcp` processes
+
+### Fixed
+- A running MCP server now tells the agent to reconnect after `coderag update` replaced the install, instead of failing with a raw zlib error
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

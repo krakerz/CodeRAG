@@ -437,6 +437,64 @@ def apply_update(
     return restarted
 
 
+def find_stale_mcp(root: Path, proc: Path = Path("/proc")) -> list[tuple[int, str]]:
+    """Linux: running `coderag mcp` processes still on the replaced build, as (pid, parent name).
+
+    Their exe points at the set-aside old dir, or at a deleted file under the install root.
+    """
+    old = root.with_name(root.name + OLD_SUFFIX)
+    roots = {root, old, root.resolve(), old.resolve()}
+    found: list[tuple[int, str]] = []
+    try:
+        entries = sorted((p for p in proc.iterdir() if p.name.isdigit()), key=lambda p: int(p.name))
+    except OSError:
+        return found
+    for entry in entries:
+        try:
+            target = os.readlink(entry / "exe")
+            args = (entry / "cmdline").read_bytes().split(b"\0")[1:]
+            if b"mcp" not in args:
+                continue
+            deleted = target.endswith(" (deleted)")
+            path = Path(target.removesuffix(" (deleted)"))
+            in_old = any(path.is_relative_to(r) for r in (old, old.resolve()))
+            if not (in_old or (deleted and any(path.is_relative_to(r) for r in roots))):
+                continue
+            found.append((int(entry.name), _parent_name(proc, entry)))
+        except OSError:
+            continue
+    return found
+
+
+def _parent_name(proc: Path, entry: Path) -> str:
+    try:
+        ppid = next(
+            line.split()[1]
+            for line in (entry / "status").read_text(errors="replace").splitlines()
+            if line.startswith("PPid:")
+        )
+        return (proc / ppid / "comm").read_text(errors="replace").strip() or "?"
+    except (OSError, StopIteration, IndexError):
+        return "?"
+
+
+def reconnect_notice(
+    root: Path | None, system: str | None = None, proc: Path = Path("/proc")
+) -> list[str]:
+    """What to tell the user once the swap is done: running MCP servers hold the old build."""
+    system = system or sys.platform
+    lines = [
+        "running MCP servers still use the old build: reconnect them"
+        " (Claude Code: /mcp -> coderag -> reconnect, or restart the session)"
+    ]
+    stale = find_stale_mcp(root, proc) if system.startswith("linux") and root else []
+    if stale:
+        lines.append("  stale `coderag mcp` processes (not stopped):")
+        lines += [f"    pid {pid} (started by {parent})" for pid, parent in stale]
+    lines.append("a `coderag mcp --http` you started yourself needs a restart too")
+    return lines
+
+
 def _confirm(current: str, new: str) -> bool:
     if not sys.stdin.isatty():
         raise UpdateError("not a terminal: pass --yes to update without asking")
@@ -480,6 +538,8 @@ def _run(args: argparse.Namespace) -> int:
     print(f"updated to {release.version}")
     for unit in restarted:
         print(f"restarted {unit}")
+    for line in reconnect_notice(install.root):
+        print(line)
     return 0
 
 

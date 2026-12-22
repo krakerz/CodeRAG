@@ -511,3 +511,61 @@ def test_windows_swap_failure_still_restarts_services(tmp_path, monkeypatch):
     with pytest.raises(update.UpdateError, match="in use"):
         update.apply_update(rel, root, client, None, machine="AMD64", system="win32")
     assert events == ["start"]
+
+
+# --- stale MCP servers after a swap
+
+
+def fake_proc(tmp_path: Path, entries: dict[int, tuple[str | None, list[str], int, str]]) -> Path:
+    """entries: pid -> (exe link target, argv, ppid, own comm)."""
+    proc = tmp_path / "proc"
+    for pid, (exe, argv, ppid, comm) in entries.items():
+        d = proc / str(pid)
+        d.mkdir(parents=True)
+        if exe is not None:
+            (d / "exe").symlink_to(exe)
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "status").write_text(f"Name:\tx\nPPid:\t{ppid}\n")
+        (d / "comm").write_text(comm + "\n")
+    (proc / "self").mkdir()  # non-numeric entries are skipped
+    return proc
+
+
+def test_find_stale_mcp_lists_replaced_mcp_processes(tmp_path):
+    root = tmp_path / "opt" / "coderag"
+    old = f"{root}.old/coderag"
+    proc = fake_proc(
+        tmp_path,
+        {
+            10: (None, ["claude"], 1, "claude"),
+            11: (f"{old} (deleted)", ["coderag", "mcp"], 10, "coderag"),
+            12: (f"{root}/coderag (deleted)", ["coderag", "mcp", "--http"], 10, "coderag"),
+            13: (f"{root}/coderag", ["coderag", "mcp"], 10, "coderag"),  # current build
+            14: (f"{old} (deleted)", ["coderag", "watch"], 10, "coderag"),  # not mcp
+            15: ("/usr/bin/python3 (deleted)", ["coderag", "mcp"], 10, "py"),  # elsewhere
+            16: (None, ["coderag", "mcp"], 10, "coderag"),  # unreadable exe
+        },
+    )
+    assert update.find_stale_mcp(root, proc) == [(11, "claude"), (12, "claude")]
+    assert update.find_stale_mcp(root, tmp_path / "nope") == []
+
+
+def test_reconnect_notice_per_platform(tmp_path):
+    root = tmp_path / "opt" / "coderag"
+    proc = fake_proc(tmp_path, {7: (f"{root}.old/coderag (deleted)", ["c", "mcp"], 1, "c")})
+    linux = "\n".join(update.reconnect_notice(root, "linux", proc))
+    assert "reconnect" in linux and "pid 7 (started by ?)" in linux
+    mac = "\n".join(update.reconnect_notice(root, "darwin", proc))
+    assert "reconnect" in mac and "pid" not in mac
+
+
+def test_update_prints_reconnect_notice(tmp_path, root, monkeypatch, capsys):
+    monkeypatch.setattr(update.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(update.sys, "platform", "linux")
+    proc = fake_proc(tmp_path, {5: (f"{root}.old/coderag (deleted)", ["c", "mcp"], 1, "c")})
+    real = update.find_stale_mcp
+    monkeypatch.setattr(update, "find_stale_mcp", lambda r, p: real(r, proc))
+    client, _ = server(make_tarball(tmp_path))
+    assert run_cli(monkeypatch, client, "--yes", root=root) == 0
+    out = capsys.readouterr().out
+    assert "updated to 0.2.0" in out and "reconnect" in out and "pid 5" in out

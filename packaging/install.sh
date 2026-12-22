@@ -61,7 +61,8 @@ trap 'rm -rf "$stage"' EXIT INT TERM
 # Copy next to the target so the final move is a rename, then swap; a failure puts the old one back.
 cp -a "$here/coderag" "$stage/coderag"
 rm -rf "$opt.old"
-if [ -e "$opt" ]; then mv "$opt" "$opt.old"; fi
+upgrading=0
+if [ -e "$opt" ]; then upgrading=1; mv "$opt" "$opt.old"; fi
 if ! mv "$stage/coderag" "$opt"; then
     if [ -e "$opt.old" ]; then mv "$opt.old" "$opt"; fi
     die "couldn't move the new program into place; the previous install was restored"
@@ -90,6 +91,19 @@ if [ "$os" = Linux ] && [ -d "$here/contrib" ]; then
 fi
 
 echo "Installed $("$opt/coderag" --version) to $opt"
+# Running `coderag mcp` servers keep the replaced build and fail on their next lazy import.
+if [ "$upgrading" = 1 ]; then
+    echo "Running MCP servers still use the old build: reconnect them (Claude Code: /mcp -> coderag -> reconnect, or restart the session)."
+fi
+if [ "$os" = Linux ] && [ "$upgrading" = 1 ]; then
+    for p in /proc/[0-9]*; do
+        t=$(readlink "$p/exe" 2>/dev/null) || continue
+        case "$t" in "$opt.old/"* | "$opt/"*" (deleted)") ;; *) continue ;; esac
+        tr '\0' '\n' < "$p/cmdline" 2>/dev/null | sed 1d | grep -qx mcp || continue
+        ppid=$(awk '/^PPid:/ { print $2 }' "$p/status" 2>/dev/null || true)
+        echo "  stale coderag mcp: pid ${p#/proc/} (started by $(cat "/proc/$ppid/comm" 2>/dev/null || echo '?'))"
+    done
+fi
 case ":$PATH:" in
     *":$bin_dir:"*) ;;
     *) echo "Note: $bin_dir is not on your PATH." ;;

@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import zlib
 
 import pytest
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 from test_search import AxisServer, build, make_embedder
 
-from coderag.mcp_server import CodeRagTools, build_http_app, build_server, http_security
+from coderag.mcp_server import (
+    CodeRagTools,
+    boot_snapshot,
+    build_http_app,
+    build_server,
+    http_security,
+)
 
 
 @pytest.fixture
@@ -125,3 +132,88 @@ def test_http_app_initialize_tools_and_host_check(tools):
             assert name in r.text
         bad = _post(client, "evil.example:8184", init)
         assert bad.status_code in (400, 421)
+
+
+# --- update-while-running detection (frozen builds only)
+
+
+@pytest.fixture
+def frozen_exe(tmp_path, monkeypatch):
+    from coderag import mcp_server
+
+    exe = tmp_path / "coderag"
+    exe.write_text("old build")
+    monkeypatch.setattr(mcp_server.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(mcp_server.sys, "executable", str(exe))
+    monkeypatch.setattr(mcp_server, "_new_version", "9.9.9")
+    monkeypatch.setattr(mcp_server, "_reconnect_logged", False)
+    return exe
+
+
+def _swap(exe):
+    exe.rename(exe.with_name("coderag.old"))
+    exe.write_text("new build, longer")
+
+
+def test_replaced_exe_gives_reconnect_message(tools, frozen_exe):
+    tools = tools[0]
+    tools.boot = boot_snapshot()
+    assert tools.code_status()
+    _swap(frozen_exe)
+    with pytest.raises(ToolError, match=r"updated \(now 9\.9\.9\).*reconnect"):
+        tools.code_def("x")
+    with pytest.raises(ToolError, match="reconnect"):
+        tools.code_status()
+
+
+def test_gone_exe_gives_reconnect_message(tools, frozen_exe):
+    tools = tools[0]
+    tools.boot = boot_snapshot()
+    frozen_exe.unlink()
+    with pytest.raises(ToolError, match="reconnect"):
+        tools.code_search("x")
+
+
+def test_zlib_error_maps_to_reconnect_when_frozen(frozen_exe):
+    from coderag.mcp_server import _guarded
+
+    boot = boot_snapshot()
+
+    def swapped_mid_call():
+        _swap(frozen_exe)
+        raise zlib.error("Error -3 while decompressing data")
+
+    with pytest.raises(ToolError, match="reconnect"):
+        _guarded(swapped_mid_call, boot)
+
+
+def test_import_error_without_update_keeps_its_message(frozen_exe):
+    from coderag.mcp_server import _guarded
+
+    with pytest.raises(ToolError, match="coderag_no_such_module") as ei:
+        _guarded(lambda: __import__("coderag_no_such_module"), boot_snapshot())
+    assert "reconnect" not in str(ei.value)
+
+
+def test_not_frozen_no_check(tools, tmp_path, monkeypatch):
+    from coderag import mcp_server
+    from coderag.mcp_server import _guarded
+
+    monkeypatch.delattr(mcp_server.sys, "frozen", raising=False)
+    monkeypatch.setattr(mcp_server.sys, "executable", str(tmp_path / "missing"))
+    assert mcp_server.boot_snapshot() is None
+    assert _guarded(lambda: "ok", None) == "ok"
+    with pytest.raises(ToolError, match="decompressing") as ei:
+        _guarded(lambda: (_ for _ in ()).throw(zlib.error("decompressing")), None)
+    assert "reconnect" not in str(ei.value)
+
+
+def test_code_status_shows_update_notice(tools, monkeypatch):
+    from coderag import updatecheck
+
+    t = tools[0]
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("CODERAG_NO_UPDATE_CHECK", raising=False)
+    assert not t.code_status().startswith("update available")
+    updatecheck.save_cache(t.cfg.data_dir, {"latest": "999.0.0"})
+    assert t.code_status().startswith("update available: 999.0.0")

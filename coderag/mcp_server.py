@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable
 
 from mcp.server.mcpserver import MCPServer
@@ -11,6 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from coderag.config import Config, load_config
 from coderag.embed import Embedder, EmbedError
+from coderag.querylog import logged
 from coderag.search import (
     Searcher,
     SearchError,
@@ -19,6 +24,7 @@ from coderag.search import (
     format_status,
 )
 from coderag.store import StoreError
+from coderag.updatecheck import update_notice
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +66,61 @@ STATUS_DOC = (
 )
 
 
-def _guarded[T](fn: Callable[[], T]) -> T:
+_Boot = tuple[str, tuple[int, int, int]]  # frozen exe path + (st_ino, st_mtime_ns, st_size)
+_reconnect_logged = False
+_new_version: str | None = None
+
+
+def _exe_id(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def boot_snapshot() -> _Boot | None:
+    """Frozen builds only: `coderag update` swaps the install under a running server."""
+    if not getattr(sys, "frozen", False):
+        return None
+    path = os.path.realpath(sys.executable)
+    ident = _exe_id(path)
+    return (path, ident) if ident else None
+
+
+def _replaced(boot: _Boot | None) -> bool:
+    return boot is not None and _exe_id(boot[0]) != boot[1]
+
+
+def _new_build_version(path: str) -> str:
+    """The new build's version, asked once of the executable; 'a new build' if that fails."""
+    global _new_version
+    if _new_version is None:
+        _new_version = "a new build"
+        try:
+            out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=5)
+            if m := re.search(r"\d+\.\d+\.\d+\S*", out.stdout):
+                _new_version = m.group(0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return _new_version
+
+
+def _reconnect_error(boot: _Boot) -> ToolError:
+    global _reconnect_logged
+    if not _reconnect_logged:
+        _reconnect_logged = True
+        log.warning("coderag was updated since this MCP server started; it needs a reconnect")
+    msg = (
+        f"coderag was updated (now {_new_build_version(boot[0])}) since this MCP server started;"
+        " reconnect it (Claude Code: /mcp -> coderag -> reconnect, or restart the session)"
+    )
+    return ToolError(msg)
+
+
+def _guarded[T](fn: Callable[[], T], boot: _Boot | None = None) -> T:
+    if boot is not None and _replaced(boot):
+        raise _reconnect_error(boot)
     try:
         return fn()
     except ToolError:
@@ -68,6 +128,10 @@ def _guarded[T](fn: Callable[[], T]) -> T:
     except (SearchError, StoreError, EmbedError) as e:
         raise ToolError(str(e)) from e
     except Exception as e:  # never crash the server: the agent reads the message instead
+        # A lazy import from a swapped install fails as zlib/ImportError: only blame the update
+        # when the executable really changed, a genuine import bug keeps its own message.
+        if _replaced(boot):
+            raise _reconnect_error(boot) from e
         log.warning("tool failed: %s", e, exc_info=True)
         raise ToolError(str(e) or type(e).__name__) from e
 
@@ -75,29 +139,64 @@ def _guarded[T](fn: Callable[[], T]) -> T:
 class CodeRagTools:
     """The four tools as plain methods, so tests can call them without a client."""
 
-    def __init__(self, cfg: Config | None = None, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self,
+        cfg: Config | None = None,
+        embedder: Embedder | None = None,
+        source: str = "mcp-stdio",
+    ) -> None:
         self.cfg = cfg or load_config()
+        self.source = source
+        self.boot = boot_snapshot()
         # Created lazily by the Searcher, once, and kept for the server's lifetime.
         self.searcher = Searcher(self.cfg, embedder)
 
     def code_search(self, query: str, repo: str | None = None, limit: int = 10) -> str:
-        return self._run(lambda: self.searcher.search_lexical(query, repo, limit), "lexical")
+        run = lambda: self.searcher.search_lexical(query, repo, limit)  # noqa: E731
+        return self._run(run, "lexical", "code_search", query, repo, limit)
 
     def code_def(self, symbol: str, repo: str | None = None, limit: int = 10) -> str:
-        return self._run(lambda: self.searcher.find_definition(symbol, repo, limit), "def")
+        run = lambda: self.searcher.find_definition(symbol, repo, limit)  # noqa: E731
+        return self._run(run, "def", "code_def", symbol, repo, limit)
 
     def code_hybrid(self, question: str, repo: str | None = None, limit: int = 10) -> str:
-        return self._run(lambda: self.searcher.search_hybrid(question, repo, limit), "hybrid")
+        run = lambda: self.searcher.search_hybrid(question, repo, limit)  # noqa: E731
+        return self._run(run, "hybrid", "code_hybrid", question, repo, limit)
 
     def code_status(self) -> str:
-        return _guarded(lambda: format_status(self.searcher.status()))
+        def status() -> str:
+            text = format_status(self.searcher.status())
+            notice = update_notice(self.cfg)
+            return f"{notice}\n\n{text}" if notice else text
 
-    def _run(self, fn: Callable[[], SearchResult], mode: str) -> str:
-        return _guarded(lambda: format_result(fn(), mode))
+        return _guarded(status, self.boot)
+
+    def _run(
+        self,
+        fn: Callable[[], SearchResult],
+        mode: str,
+        tool: str,
+        query: str,
+        repo: str | None,
+        limit: int,
+    ) -> str:
+        return _guarded(
+            lambda: logged(
+                self.cfg,
+                source=self.source,
+                tool=tool,
+                query=query,
+                repo=repo,
+                limit=limit,
+                run=fn,
+                render=lambda r: format_result(r, mode),
+            ),
+            self.boot,
+        )
 
 
-def build_server(tools: CodeRagTools | None = None) -> MCPServer:
-    tools = tools or CodeRagTools()
+def build_server(tools: CodeRagTools | None = None, source: str = "mcp-stdio") -> MCPServer:
+    tools = tools or CodeRagTools(source=source)
     server = MCPServer("coderag", instructions=INSTRUCTIONS)
     server.tool(name="code_search", description=SEARCH_DOC)(tools.code_search)
     server.tool(name="code_def", description=DEF_DOC)(tools.code_def)
@@ -137,7 +236,7 @@ def build_http_app(
     tools: CodeRagTools | None = None,
 ):
     """The Streamable HTTP ASGI app (serves `HTTP_PATH`)."""
-    return build_server(tools).streamable_http_app(
+    return build_server(tools, "mcp-http").streamable_http_app(
         streamable_http_path=HTTP_PATH,
         host=host,
         transport_security=http_security(host, allow_hosts),
