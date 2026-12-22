@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from coderag import bench as bench_cmd
-from coderag import llama_install, osutil, paths
+from coderag import init_cmd, llama_install, osutil, paths
 from coderag import service as service_cmd
 from coderag import update as update_cmd
 from coderag.config import Config, ConfigError, load_config
@@ -223,6 +223,7 @@ def _redirect_windowless(argv: Sequence[str]) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     _redirect_windowless(sys.argv[1:] if argv is None else argv)
+    osutil.force_utf8_output()
     parser = argparse.ArgumentParser(prog="coderag", description="Local code RAG.")
     parser.add_argument("--version", action="version", version=f"coderag {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -270,7 +271,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     update_cmd.add_parser(sub)
     bench_cmd.add_parser(sub)
     service_cmd.add_parser(sub)
+    init_cmd.add_parser(sub)
     args = parser.parse_args(argv)
+    if args.command == "init":
+        return init_cmd.run(args)
     if args.command == "llama-install":
         return llama_install.run(args)
     if args.command == "update":

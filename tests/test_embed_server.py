@@ -49,7 +49,7 @@ def test_build_argv_extra_args(tmp_path):
 
 
 def test_resolve_binary_path_lookup(tmp_path, monkeypatch):
-    exe = _exe(tmp_path / "llama-server")
+    exe = _exe(tmp_path / ("llama-server.exe" if sys.platform == "win32" else "llama-server"))
     monkeypatch.setenv("PATH", str(tmp_path))
     assert resolve_binary("llama-server") == exe
 
@@ -58,6 +58,7 @@ def test_resolve_binary_explicit_path_and_tilde(tmp_path, monkeypatch):
     exe = _exe(tmp_path / "bin" / "ls2")
     assert resolve_binary(str(exe)) == exe
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Path.home() on Windows
     assert resolve_binary("~/bin/ls2") == exe
 
 
@@ -73,6 +74,7 @@ def test_resolve_model(tmp_path, monkeypatch):
     assert resolve_model("m.gguf", tmp_path) == tmp_path / "models" / "m.gguf"
     assert resolve_model(str(tmp_path / "x.gguf"), tmp_path / "d") == tmp_path / "x.gguf"
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # Path.home() on Windows
     assert resolve_model("~/x.gguf", tmp_path / "d") == Path(tmp_path / "x.gguf")
 
 
@@ -161,13 +163,15 @@ def test_run_missing_binary_exits_2(tmp_path, monkeypatch, capsys):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fake")
 def test_run_print_cmd(tmp_path, monkeypatch, capsys):
     exe = _exe(tmp_path / "llama-server")
-    (tmp_path / "libggml.so").write_text("")
+    mac = sys.platform == "darwin"
+    (tmp_path / ("libggml.dylib" if mac else "libggml.so")).write_text("")
+    var = "DYLD_LIBRARY_PATH" if mac else "LD_LIBRARY_PATH"
     cfg = Config(data_dir=tmp_path)
     cfg.embed.server.binary = str(exe)
-    monkeypatch.delenv("LD_LIBRARY_PATH", raising=False)
+    monkeypatch.delenv(var, raising=False)
     assert run(cfg, print_cmd=True) == 0
     out = capsys.readouterr().out
-    assert out.startswith(f"LD_LIBRARY_PATH={tmp_path} {exe} -m ")
+    assert out.startswith(f"{var}={tmp_path} {exe} -m ")
     assert "--embedding" in out
 
 

@@ -115,13 +115,14 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 Works the same on every platform; run these in a new terminal:
 
 ```sh
+coderag init                               # choose the projects root to index and watch
 coderag llama-install                      # llama-server, the embedder
 coderag embed-server --download-only       # the embedding model (~260 MB)
 coderag service install                    # embed server and watcher as background services
 claude mcp add coderag -- coderag mcp      # or: coderag mcp-install claude-code
 ```
 
-The config file is optional; copy `contrib/config.example.toml` to the path under [Paths](#paths-per-os) to change defaults.
+`coderag init` asks for the [projects root](#projects-root) (Enter keeps `~/Projects`). Every other setting is optional: `contrib/config.example.toml` lists all keys; copy it to the path under [Paths](#paths-per-os) to change them.
 
 ## Updating
 
@@ -180,6 +181,18 @@ On Windows the config file takes forward slashes or single-quoted TOML strings f
 ### Configuration
 
 Optional config: copy `contrib/config.example.toml` to the config path above (or point `$CODERAG_CONFIG` at it). Every key is optional.
+
+### Projects root
+
+The projects root is the folder whose git repos `coderag index --all` indexes and `coderag watch` (and the watch service) monitors. It defaults to `~/Projects` (`%USERPROFILE%\Projects` on Windows).
+
+```sh
+coderag init                              # asks for the folder (Enter keeps the default)
+coderag init --projects-root ~/code       # or set it without the prompt
+coderag service restart                   # so the watch service picks up a change
+```
+
+`coderag init` writes `projects_root` to `config.toml` and leaves the rest of the file as it is; you can also edit the key by hand. The ignore file defaults to `<projects_root>/.coderagignore` (see [Ignoring projects and files](#ignoring-projects-and-files)). A repo outside the root can still be indexed by path (`coderag index /path/to/repo`), but it isn't watched.
 
 ### Embedder
 
@@ -254,7 +267,7 @@ Copy `contrib/coderag-embed.service` and `contrib/coderag-watch.service` to `~/.
 
 CodeRAG skips files matched by any of:
 
-- `~/Projects/.coderagignore` (path configurable via `ignore_file` in `config.toml`), using standard `.gitignore` syntax relative to `projects_root`.
+- `<projects_root>/.coderagignore`, i.e. `~/Projects/.coderagignore` by default (path configurable via `ignore_file` in `config.toml`), using standard `.gitignore` syntax relative to `projects_root`.
 - Each repo's `.gitignore` files (root and nested) and `.git/info/exclude`.
 - Built-in rules: common build/cache directories (`.git`, `node_modules`, `target`, `build`, `dist`, `.venv`, `__pycache__`, `.gradle`, `.next`, etc.), secrets and lock files (`.env*`, `*.key`, `*.pem`, `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `go.sum`), symlinks, binary files, and files over `max_file_bytes` (default 1 MB).
 

@@ -17,7 +17,7 @@ def test_status_lists_indexes(tmp_path, monkeypatch, capsys):
     import json
 
     cfg = tmp_path / "c.toml"
-    cfg.write_text(f'data_dir = "{tmp_path / "d"}"\n')
+    cfg.write_text(f'data_dir = "{(tmp_path / "d").as_posix()}"\n')
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))
     with open_store("demo", tmp_path / "d"):
         pass
@@ -36,7 +36,9 @@ def test_embed_server_print_cmd(tmp_path, monkeypatch, capsys):
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
     cfg = tmp_path / "c.toml"
-    cfg.write_text(f'data_dir = "{tmp_path}"\n[embed.server]\nbinary = "{exe}"\n')
+    cfg.write_text(
+        f'data_dir = "{tmp_path.as_posix()}"\n[embed.server]\nbinary = "{exe.as_posix()}"\n'
+    )
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))
     assert main(["embed-server", "--print-cmd"]) == 0
     assert "--embedding" in capsys.readouterr().out
@@ -53,8 +55,8 @@ def _cli_cfg(tmp_path, monkeypatch):
     (root / ".coderagignore").write_text("/hiiboss-selly/\n")
     cfg = tmp_path / "c.toml"
     cfg.write_text(
-        f'projects_root = "{root}"\ndata_dir = "{tmp_path / "d"}"\n'
-        f'ignore_file = "{root / ".coderagignore"}"\n'
+        f'projects_root = "{root.as_posix()}"\ndata_dir = "{(tmp_path / "d").as_posix()}"\n'
+        f'ignore_file = "{(root / ".coderagignore").as_posix()}"\n'
         '[embed]\nurls = ["http://127.0.0.1:9/v1"]\n'
     )
     monkeypatch.setenv("CODERAG_CONFIG", str(cfg))

@@ -153,7 +153,8 @@ def parse_config(raw: dict[str, Any]) -> Config:
 
     cfg.projects_root = _path(raw, "projects_root", cfg.projects_root)
     cfg.data_dir = _path(raw, "data_dir", cfg.data_dir)
-    cfg.ignore_file = _path(raw, "ignore_file", cfg.ignore_file)
+    # Unset: the ignore file lives in the projects root, so `coderag init` only has to set one key.
+    cfg.ignore_file = _path(raw, "ignore_file", cfg.projects_root / ".coderagignore")
     cfg.max_file_bytes = _int(raw, "max_file_bytes", cfg.max_file_bytes)
     _no_unknown(raw, "")
 

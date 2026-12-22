@@ -150,7 +150,7 @@ def test_parse_checksum():
 
 def test_apply_update_replaces_install(tmp_path, root):
     client, seen = server(make_tarball(tmp_path))
-    update.apply_update(get_release(client), root, client, "tok", machine="x86_64")
+    update.apply_update(get_release(client), root, client, "tok", machine="x86_64", system="linux")
     assert (root / "coderag").read_text() == "new"
     assert (root / "_internal" / "lib.so").read_text() == "new"
     assert not root.with_name("coderag.old").exists()
@@ -163,7 +163,9 @@ def test_apply_update_replaces_install(tmp_path, root):
 def test_checksum_mismatch_changes_nothing(tmp_path, root):
     client, _ = server(make_tarball(tmp_path), checksum="0" * 64)
     with pytest.raises(update.UpdateError, match="checksum mismatch"):
-        update.apply_update(get_release(client), root, client, None, machine="x86_64")
+        update.apply_update(
+            get_release(client), root, client, None, machine="x86_64", system="linux"
+        )
     assert (root / "coderag").read_text() == "old"
     assert not root.with_name("coderag.old").exists()
     assert not list(root.parent.glob(".coderag-update-*"))
@@ -176,7 +178,9 @@ def test_failed_version_check_changes_nothing(tmp_path, root, monkeypatch):
     monkeypatch.setattr(update, "verify_binary", bad)
     client, _ = server(make_tarball(tmp_path))
     with pytest.raises(update.UpdateError, match="doesn't start"):
-        update.apply_update(get_release(client), root, client, None, machine="x86_64")
+        update.apply_update(
+            get_release(client), root, client, None, machine="x86_64", system="linux"
+        )
     assert (root / "coderag").read_text() == "old"
 
 
@@ -206,7 +210,9 @@ def test_failed_swap_surfaces_as_update_error(tmp_path, root, monkeypatch):
     monkeypatch.setattr(update, "swap_install", boom)
     client, _ = server(make_tarball(tmp_path))
     with pytest.raises(update.UpdateError, match="rolled back"):
-        update.apply_update(get_release(client), root, client, None, machine="x86_64")
+        update.apply_update(
+            get_release(client), root, client, None, machine="x86_64", system="linux"
+        )
     assert (root / "coderag").read_text() == "old"
 
 
@@ -222,7 +228,9 @@ def test_swap_into_missing_root(tmp_path):
 def test_missing_asset_for_platform(tmp_path, root):
     client, _ = server(make_tarball(tmp_path))
     with pytest.raises(update.UpdateError, match="aarch64"):
-        update.apply_update(get_release(client), root, client, None, machine="aarch64")
+        update.apply_update(
+            get_release(client), root, client, None, machine="aarch64", system="linux"
+        )
 
 
 def test_asset_url_outside_the_repo_is_refused(tmp_path, root):
@@ -232,7 +240,7 @@ def test_asset_url_outside_the_repo_is_refused(tmp_path, root):
     evil[TARBALL] = "https://evil.example/x"
     rel = update.Release(rel.tag, rel.version, rel.key, evil)
     with pytest.raises(update.UpdateError, match="refusing"):
-        update.apply_update(rel, root, client, None, machine="x86_64")
+        update.apply_update(rel, root, client, None, machine="x86_64", system="linux")
 
 
 def test_unsafe_archive_member_is_not_extracted(tmp_path, root):
@@ -243,7 +251,9 @@ def test_unsafe_archive_member_is_not_extracted(tmp_path, root):
         tf.addfile(info, io.BytesIO(b"x"))
     client, _ = server(buf.getvalue())
     with pytest.raises(update.UpdateError):
-        update.apply_update(get_release(client), root, client, None, machine="x86_64")
+        update.apply_update(
+            get_release(client), root, client, None, machine="x86_64", system="linux"
+        )
     assert not (root.parent / "escape.txt").exists()
     assert (root / "coderag").read_text() == "old"
 
@@ -306,6 +316,7 @@ def test_check_exit_codes(tmp_path, monkeypatch, capsys):
 
 def test_update_yes_applies(tmp_path, root, monkeypatch, capsys):
     monkeypatch.setattr(update.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(update.sys, "platform", "linux")  # the fixture archive is the linux one
     client, _ = server(make_tarball(tmp_path))
     assert run_cli(monkeypatch, client, "--yes", root=root) == 0
     assert (root / "coderag").read_text() == "new"

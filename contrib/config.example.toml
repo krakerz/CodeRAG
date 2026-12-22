@@ -3,9 +3,12 @@
 # On Windows write paths with forward slashes ("C:/Users/me/Projects") or in single quotes
 # ('C:\Users\me\Projects'); a double-quoted backslash is a TOML escape.
 
+# The folder whose git repos `coderag index --all` indexes and `coderag watch` monitors.
+# `coderag init` sets it.
 projects_root = "~/Projects"
 data_dir = "~/.local/share/coderag"
-ignore_file = "~/Projects/.coderagignore"
+# Default: <projects_root>/.coderagignore
+# ignore_file = "~/Projects/.coderagignore"
 max_file_bytes = 1048576
 
 [embed]

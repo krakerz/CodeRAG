@@ -50,6 +50,17 @@ def no_window_flags() -> int:
     return subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0  # type: ignore[attr-defined]
 
 
+def force_utf8_output() -> None:
+    """Windows: a piped stdout/stderr defaults to the ANSI code page and the CLI's non-ASCII
+    output (arrows, bars) then raises UnicodeEncodeError; switch both streams to UTF-8."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if enc != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def enable_vt(stream: IO[Any]) -> bool:
     """Turn on ANSI escape processing for a Windows console; True elsewhere."""
     if sys.platform != "win32":

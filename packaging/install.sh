@@ -102,13 +102,14 @@ fi
 cat <<EOF
 
 Next steps:
+  coderag init                 # choose the projects root to index and watch (default ~/Projects)
   coderag llama-install        # fetch llama.cpp's llama-server (the embedder)
   coderag embed-server --download-only   # fetch the embedding model
-  cp "$here/contrib/config.example.toml" ~/.config/coderag/config.toml   # optional; edit as needed
   $svc_hint
   coderag mcp-install --list   # then: coderag mcp-install <client>
                                # (claude-code, codex, opencode, gemini-cli, agy, cursor, vscode, claude-desktop)
 The embed server picks a free port by itself and remembers it; nothing to configure.
+Every other setting is optional; $here/contrib/config.example.toml lists all keys.
 Update later with: coderag update
 EOF
 if [ "$os" = Darwin ]; then

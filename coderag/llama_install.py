@@ -185,8 +185,8 @@ def extract(archive: Path, dest: Path) -> None:
         raise InstallError(f"could not unpack {archive.name}: {e}") from e
 
 
-def _find_server_dir(root: Path) -> Path:
-    for p in sorted(root.rglob(paths.exe_name("llama-server"))):
+def _find_server_dir(root: Path, system: str) -> Path:
+    for p in sorted(root.rglob(paths.exe_name("llama-server", system))):
         if p.is_file():
             return p.parent
     raise InstallError("llama-server is not in the downloaded archive")
@@ -249,7 +249,7 @@ def install_prebuilt(
             out = Path(tmp) / "x"
             out.mkdir()
             extract(archive, out)
-            _place(_find_server_dir(out), prefix)
+            _place(_find_server_dir(out, system), prefix)
             if system == "win32" and backend == "cuda":
                 if rt := select_cudart(assets, asset["name"]):
                     rt_zip = Path(tmp) / rt["name"]
@@ -263,7 +263,7 @@ def install_prebuilt(
     finally:
         if own:
             client.close()
-    return prefix / paths.exe_name("llama-server")
+    return prefix / paths.exe_name("llama-server", system)
 
 
 def missing_build_tools(
@@ -323,15 +323,17 @@ def build_from_source(
     *,
     run: Runner = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
+    system: str | None = None,
 ) -> Path:
-    if sys.platform == "win32":
+    system = system or sys.platform
+    if system == "win32":
         raise InstallError(
             "building llama.cpp from source isn't supported on Windows; use the prebuilt "
             "download (the default), or LM Studio / Ollama as the embedder"
         )
     if backend not in CMAKE_FLAGS and backend != "cpu":
         raise InstallError(f"unknown backend {backend!r}")
-    if sys.platform == "darwin" and backend != "cpu":
+    if system == "darwin" and backend != "cpu":
         print("Metal is built in on macOS; building the default (cpu) variant", file=sys.stderr)
         backend = "cpu"
     if missing := missing_build_tools(backend, which):
@@ -368,7 +370,7 @@ def build_from_source(
                 target.symlink_to(os.readlink(f))
             else:
                 shutil.copy2(f, target)
-    return prefix / paths.exe_name("llama-server")
+    return prefix / paths.exe_name("llama-server", system)
 
 
 def set_server_binary(text: str, binary: str) -> str:

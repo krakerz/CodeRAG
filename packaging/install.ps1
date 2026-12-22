@@ -68,11 +68,12 @@ $example = Join-Path $PSScriptRoot 'contrib\config.example.toml'
 Write-Host @"
 
 Next steps:
+  coderag init                 # choose the projects root to index and watch (default ~\Projects)
   coderag llama-install        # fetch llama.cpp's llama-server (the embedder)
   coderag embed-server --download-only   # fetch the embedding model
-  copy "$example" "$env:APPDATA\coderag\config.toml"   # optional; edit as needed
   coderag service install      # Task Scheduler: embed server + watcher
   coderag mcp-install --list   # then: coderag mcp-install <client>
 The embed server picks a free port by itself and remembers it; nothing to configure.
+Every other setting is optional; $example lists all keys.
 Update later with: coderag update
 "@

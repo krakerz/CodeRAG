@@ -159,6 +159,7 @@ dependencies = [
     { name = "httpx" },
     { name = "mcp" },
     { name = "pathspec" },
+    { name = "sqlean-py", marker = "sys_platform == 'darwin'" },
     { name = "sqlite-vec" },
     { name = "tree-sitter-language-pack" },
     { name = "watchfiles" },
@@ -178,6 +179,7 @@ requires-dist = [
     { name = "httpx" },
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pathspec", specifier = ">=1.1.1" },
+    { name = "sqlean-py", marker = "sys_platform == 'darwin'" },
     { name = "sqlite-vec" },
     { name = "tree-sitter-language-pack" },
     { name = "watchfiles" },
@@ -893,6 +895,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz", hash = "sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc", size = 1230289, upload-time = "2026-10-20T19:01:37.742Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl", hash = "sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2", size = 876263, upload-time = "2026-10-20T19:01:35.678Z" },
+]
+
+[[package]]
+name = "sqlean-py"
+version = "3.55.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e2/b8/8d6533df01cad6060bc5df95763bdbcd79a5bbc5087ad98351178a5a3d21/sqlean_py-3.55.0.tar.gz", hash = "sha256:f674153c2319eade8b3df7de0382661b5c05c3cc701bfb12153cd148a07a7f33", size = 3257210, upload-time = "2026-12-08T02:22:20.433Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/7b/f92782a127a1fc6b249ea6db245ed8f4f676d30c7eded540c7146350ee27/sqlean_py-3.55.0-cp312-cp312-macosx_10_15_x86_64.whl", hash = "sha256:03e43cd166724e197ba655364956ecce9e4ad4d80e1fcb97adfe51d03464b591", size = 1257269, upload-time = "2026-12-08T02:21:37.551Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/62/739602a4d14988adfda366b79a066e1d985369a1e739461adf186c72b4ca/sqlean_py-3.55.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:53c682411d9f262113409e7fa76a09a5bb3b3a1195d252da909aa9213ee537e6", size = 1189128, upload-time = "2026-12-08T02:21:39.038Z" },
+    { url = "https://files.pythonhosted.org/packages/85/6a/dfa8c00a42464eb920430c56251204518f3c9b7f71549ef754657a054836/sqlean_py-3.55.0-cp313-cp313-macosx_10_15_x86_64.whl", hash = "sha256:c34fa0ca2d8b2d75d4160df767a978cc367cc805cc6e8cfcaf06e36b254747ab", size = 1256634, upload-time = "2026-12-08T02:21:48.449Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/5e/decfcf826ee8832046cfcc5f0fe9c57c9f8b2add2ea33e1d921b89a8dc8c/sqlean_py-3.55.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:6c86446479bb90376809eeb6e25a6de4e27494dd6fdc7216f0c6263f3c759876", size = 1188685, upload-time = "2026-12-08T02:21:49.822Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/57/73dab3bbb72bcc375f94d88e3ea2b7ecc3125ea22e82e77420ab72ec7cb7/sqlean_py-3.55.0-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:e6fe02603d643146498aa6eb3183de86de82a9b9336fe8607e12047bc75f44ad", size = 1256605, upload-time = "2026-12-08T02:21:58.691Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/66/141d2d3b700fcdf04ffde62f5c9729409ab001976ad68a93724eaff62dd0/sqlean_py-3.55.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:651e8666f0debdeb241a18561e6c502fdb6967a71d4d75adedaabd184422c8fd", size = 1188640, upload-time = "2026-12-08T02:22:00.386Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/33/b7b85190a3251e1cb90b2d3f39e49024cebbb7a4b351ea9686fc65996097/sqlean_py-3.55.0-cp315-cp315-macosx_10_15_x86_64.whl", hash = "sha256:ff0799e2405e3797930cd8b94c731d641581aa1aadb015aa74e3d35eddc3f96f", size = 1256590, upload-time = "2026-12-08T02:22:09.923Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/19/f5f18e7c6c1c2626441fc61073a71534e02697c035a6ff311db49570aa5e/sqlean_py-3.55.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:000096d0a0fc712dafb9f1278dd07d7a2f52f0932a287811ee4015fe6c12e0cf", size = 1190525, upload-time = "2026-12-08T02:22:11.206Z" },
 ]
 
 [[package]]

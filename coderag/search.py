@@ -11,7 +11,6 @@ import fnmatch
 import json
 import logging
 import re
-import sqlite3
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
@@ -21,6 +20,7 @@ from pathlib import Path
 import httpx
 import sqlite_vec
 
+from coderag._sqlite import sqlite3
 from coderag.config import Config, backend_api_key
 from coderag.embed import Embedder, EmbedError
 from coderag.store import StoreError, list_index_files, read_index_meta, slugify

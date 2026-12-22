@@ -1,4 +1,5 @@
 import io
+import json
 import subprocess
 import sys
 import tarfile
@@ -207,7 +208,11 @@ def test_from_source_reports_missing_tools_and_runs_nothing(tmp_path):
     ran = []
     with pytest.raises(li.InstallError, match=r"missing: git, cmake, .*, glslc"):
         li.build_from_source(
-            tmp_path / "p", "vulkan", run=lambda *a, **k: ran.append(a), which=lambda n: None
+            tmp_path / "p",
+            "vulkan",
+            run=lambda *a, **k: ran.append(a),
+            which=lambda n: None,
+            system="linux",
         )
     assert not ran
 
@@ -237,7 +242,9 @@ def test_from_source_spirv_workaround(tmp_path, monkeypatch):
             (b / "libggml.so").write_text("lib")
         return subprocess.CompletedProcess(argv, rc, out, "")
 
-    binary = li.build_from_source(tmp_path / "prefix", "vulkan", run=run, which=lambda n: "/x/" + n)
+    binary = li.build_from_source(
+        tmp_path / "prefix", "vulkan", run=run, which=lambda n: "/x/" + n, system="linux"
+    )
     assert binary == tmp_path / "prefix" / "llama-server"
     assert (tmp_path / "prefix" / "libggml.so").read_text() == "lib"
     configures = [c for c in calls if c[0] == "cmake" and "-B" in c and "-DGGML_VULKAN=ON" in c]
@@ -275,9 +282,10 @@ def test_report_binary_prints_or_writes(tmp_path, monkeypatch, capsys):
     other.write_text("")
     li.report_binary(other, write_config=False, cfg_path=cfg)
     out = capsys.readouterr().out
-    assert f'binary = "{other}"' in out and not cfg.exists()
+    line = f"binary = {json.dumps(str(other))}"  # a Windows path needs its backslashes escaped
+    assert line in out and not cfg.exists()
     li.report_binary(other, write_config=True, cfg_path=cfg)
-    assert f'binary = "{other}"' in cfg.read_text()
+    assert line in cfg.read_text()
     default = tmp_path / "default" / "llama-server"
     default.parent.mkdir()
     default.write_text("")

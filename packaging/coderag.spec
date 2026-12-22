@@ -48,7 +48,7 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 # Python's default Windows encoding is the ANSI code page; the CLI prints and reads UTF-8.
-options = [("X utf8_mode=1", None, "OPTION")] if sys.platform == "win32" else []
+options = [("X utf8", None, "OPTION")] if sys.platform == "win32" else []
 exes = [EXE(pyz, a.scripts, options, exclude_binaries=True, name="coderag", console=True)]
 if sys.platform == "win32":
     # Same code, no console: Task Scheduler starts it without a window (logs go to files).
