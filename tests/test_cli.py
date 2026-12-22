@@ -123,3 +123,27 @@ def test_search_hybrid_degrades_and_semantic_fails_without_server(tmp_path, monk
     assert "degraded: embedder unavailable" in capsys.readouterr().out
     assert main(["search", "hello", "--mode", "semantic"]) == 1
     assert "all embedding backends failed" in capsys.readouterr().err
+
+
+def test_mcp_flags(monkeypatch):
+    import coderag.mcp_server as ms
+
+    calls = []
+    monkeypatch.setattr(ms, "run", lambda: calls.append("stdio") or 0)
+    monkeypatch.setattr(ms, "run_http", lambda h, p, a: calls.append((h, p, a)) or 0)
+    assert main(["mcp"]) == 0
+    assert main(["mcp", "--http"]) == 0
+    argv = [
+        "mcp",
+        "--http",
+        "--host",
+        "172.17.0.1",
+        "--port",
+        "9",
+        "--allow-host",
+        "a",
+        "--allow-host",
+        "b",
+    ]
+    assert main(argv) == 0
+    assert calls == ["stdio", ("127.0.0.1", 8184, []), ("172.17.0.1", 9, ["a", "b"])]
