@@ -62,7 +62,9 @@ def _append(path: Path, line: str, rotate_bytes: int = ROTATE_BYTES) -> None:
     except FileNotFoundError:
         pass
     # One O_APPEND write per line: concurrent MCP processes can't interleave inside a line.
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    # O_BINARY: Windows would otherwise write \r\n.
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags, 0o644)
     try:
         os.write(fd, line.encode("utf-8"))
     finally:

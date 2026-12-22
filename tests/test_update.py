@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import io
 import subprocess
+import sys
 import tarfile
 import types
 import zipfile
@@ -516,6 +517,10 @@ def test_windows_swap_failure_still_restarts_services(tmp_path, monkeypatch):
 # --- stale MCP servers after a swap
 
 
+# The stale-process scan reads Linux /proc; the fake proc tree needs POSIX symlinks.
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc scan")
+
+
 def fake_proc(tmp_path: Path, entries: dict[int, tuple[str | None, list[str], int, str]]) -> Path:
     """entries: pid -> (exe link target, argv, ppid, own comm)."""
     proc = tmp_path / "proc"
@@ -531,6 +536,7 @@ def fake_proc(tmp_path: Path, entries: dict[int, tuple[str | None, list[str], in
     return proc
 
 
+@linux_only
 def test_find_stale_mcp_lists_replaced_mcp_processes(tmp_path):
     root = tmp_path / "opt" / "coderag"
     old = f"{root}.old/coderag"
@@ -550,6 +556,7 @@ def test_find_stale_mcp_lists_replaced_mcp_processes(tmp_path):
     assert update.find_stale_mcp(root, tmp_path / "nope") == []
 
 
+@linux_only
 def test_reconnect_notice_per_platform(tmp_path):
     root = tmp_path / "opt" / "coderag"
     proc = fake_proc(tmp_path, {7: (f"{root}.old/coderag (deleted)", ["c", "mcp"], 1, "c")})
@@ -559,6 +566,7 @@ def test_reconnect_notice_per_platform(tmp_path):
     assert "reconnect" in mac and "pid" not in mac
 
 
+@linux_only
 def test_update_prints_reconnect_notice(tmp_path, root, monkeypatch, capsys):
     monkeypatch.setattr(update.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(update.sys, "platform", "linux")
