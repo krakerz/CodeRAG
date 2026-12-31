@@ -59,6 +59,8 @@ class LangSpec:
     needs_body: frozenset[str] = frozenset()
     # signature node type -> body node type that follows it as a sibling (Dart)
     extend: dict[str, str] = field(default_factory=dict)
+    # nodes replaced by their children before scanning (they only group siblings)
+    flatten: frozenset[str] = frozenset()
     # extra node types attached to the following definition (comments always are)
     lead: frozenset[str] = frozenset()
 
@@ -135,6 +137,7 @@ SPECS: dict[str, LangSpec] = {
         },
         leaves={"property_declaration": "property", "delegate_declaration": "type"},
         transparent=frozenset({"namespace_declaration"}),
+        flatten=frozenset({"file_scoped_namespace_declaration"}),
     ),
     "dart": LangSpec(
         "dart",
@@ -148,6 +151,7 @@ SPECS: dict[str, LangSpec] = {
         },
         leaves={"static_final_declaration_list": "const"},
         extend={"function_signature": "function_body", "method_signature": "function_body"},
+        flatten=frozenset({"function_declaration", "method_declaration"}),
     ),
     "kotlin": LangSpec(
         "kotlin",

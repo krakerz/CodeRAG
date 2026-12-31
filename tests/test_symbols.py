@@ -88,12 +88,21 @@ def test_csharp():
     assert s["Count"][0] == "property"
 
 
+def test_csharp_file_scoped_namespace():
+    s = symbols("file_scoped.cs")
+    assert s["Sprocket"] == ("class", 6, 11)
+    assert s["Teeth"] == ("property", 8, 8)
+    assert s["Turn"] == ("method", 10, 10)
+    assert s["Gear"] == ("class", 13, 13)
+
+
 def test_dart():
     s = symbols("sample.dart")
     assert s["Animal"][0] == "class"
-    assert s["speak"][0] == "method"
+    assert s["speak"] == ("method", 10, 12)
     assert s["Kind"][0] == "enum"
     assert s["Swimmer"][0] == "trait"
+    assert s["swim"] == ("method", 18, 18)
     assert s["topLevel"] == ("function", 21, 23)  # signature plus its body
     assert s["add"] == ("function", 25, 25)
     assert s["limit"][0] == "const"

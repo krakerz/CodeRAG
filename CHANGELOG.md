@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `install.sh` keeps a symlinked `~/.local/opt/coderag` and updates the folder it leads to
+- The Linux build uses the same tree-sitter grammars as macOS and Windows; it could silently pick up newer ones
+
+### Changed
+- Tree-sitter grammars updated to language pack 2.4.0, which finds classes and methods in some C# files it missed before
 
 ## [0.9.0] - 2026-12-22
 
