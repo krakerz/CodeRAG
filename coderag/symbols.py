@@ -243,7 +243,9 @@ def _is_lead(spec: LangSpec, node: Node) -> bool:
 def scan(spec: LangSpec, nodes: Sequence[Node], parent_kind: str | None) -> list[Item]:
     items: list[Item] = []
     lead: list[Node] = []
-    seq = list(nodes)
+    seq: list[Node] = []
+    for node in nodes:
+        seq.extend(node.named_children if node.type in spec.flatten else [node])
     i = 0
     while i < len(seq):
         node = seq[i]
