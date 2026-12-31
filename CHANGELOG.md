@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-31
+
+### Fixed
+- `install.sh` keeps a symlinked `~/.local/opt/coderag` and updates the folder it leads to
+
 ## [0.9.0] - 2026-12-22
 
 ### Added

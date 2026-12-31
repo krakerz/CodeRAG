@@ -132,6 +132,11 @@ def test_detect_install(tmp_path):
     other.mkdir()
     got = update.detect_install(frozen=True, executable=other / "coderag", default_root=root)
     assert got.kind == "frozen-other"
+    if sys.platform != "win32":  # symlinks need extra rights there
+        link = tmp_path / "link"
+        link.symlink_to(root)
+        got = update.detect_install(frozen=True, executable=link / "coderag", default_root=link)
+        assert got.kind == "archive" and got.root == root.resolve()
     uv = "/home/x/.local/share/uv/tools/coderag"
     assert update.detect_install(frozen=False, prefix=uv).kind == "uv-tool"
     assert update.detect_install(frozen=False, prefix="/work/CodeRAG/.venv").kind == "source"
